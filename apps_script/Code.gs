@@ -15,6 +15,7 @@ var SUBMIT_CODE = '';
 var SHEET_NAME = 'data';
 var CHUNK = 45000;          // 셀 한 칸 5만 자 제한 때문에 45,000자씩 나눠 저장
 var MAX_BLOB = 450000;      // 암호문 최대 길이(10칸)
+var PREFIX = 'b';           // 시트가 값을 수식·숫자·날짜로 바꾸지 못하도록 칸 앞에 붙여 저장하는 글자(읽을 때 뗀다)
 var HEAD = ['room', 'who', 'at'];
 
 function out_(o) {
@@ -41,6 +42,11 @@ function sheet_() {
 
 function codeOk_(code) {
   return !SUBMIT_CODE || String(code || '') === String(SUBMIT_CODE);
+}
+
+function untxt_(v) {
+  v = String(v === null || v === undefined ? '' : v);
+  return v.substr(0, PREFIX.length) === PREFIX ? v.substr(PREFIX.length) : v;
 }
 
 function doPost(e) {
@@ -82,12 +88,12 @@ function put_(req, room) {
     if (last >= 2) {
       var keys = sh.getRange(2, 1, last - 1, 2).getValues();
       for (var r = 0; r < keys.length; r++) {
-        if (String(keys[r][0]) === room && String(keys[r][1]) === String(who)) { row = r + 2; break; }
+        if (untxt_(keys[r][0]) === room && String(keys[r][1]) === String(who)) { row = r + 2; break; }
       }
     }
     if (!row) row = last + 1;
-    var vals = [room, String(who), at];
-    for (var k = 0; k < width - HEAD.length; k++) vals.push(k < parts.length ? parts[k] : '');
+    var vals = [PREFIX + room, String(who), at];
+    for (var k = 0; k < width - HEAD.length; k++) vals.push(k < parts.length ? PREFIX + parts[k] : '');
     var rng = sh.getRange(row, 1, 1, width);
     rng.setNumberFormat('@');
     rng.setValues([vals]);
@@ -105,9 +111,9 @@ function list_(room) {
     var width = HEAD.length + Math.ceil(MAX_BLOB / CHUNK);
     var vals = sh.getRange(2, 1, last - 1, width).getValues();
     for (var r = 0; r < vals.length; r++) {
-      if (String(vals[r][0]) !== room) continue;
+      if (untxt_(vals[r][0]) !== room) continue;
       var blob = '';
-      for (var c = HEAD.length; c < width; c++) blob += String(vals[r][c] || '');
+      for (var c = HEAD.length; c < width; c++) blob += untxt_(vals[r][c]);
       if (!blob) continue;
       rows.push({ who: Number(vals[r][1]), at: String(vals[r][2]), blob: blob });
     }

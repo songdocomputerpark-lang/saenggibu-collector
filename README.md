@@ -8,7 +8,7 @@
 
 ## 주소
 
-도구 주소: **PAGES_URL** (게시 후 채워 주세요)
+도구 주소: **https://songdocomputerpark-lang.github.io/saenggibu-collector/**
 
 ## 실시간 수합 설정 (선택)
 
@@ -28,6 +28,7 @@
 - 개인 키를 잃어버리면 시트의 내용은 풀 수 없습니다. 키를 새로 만들어 `config.json`의 공개 키를 바꾸고, 선생님들이 다시 전송해야 합니다.
 - 학교의 개인정보 처리 지침에 맞는지는 담당자가 먼저 확인해 주세요. 수합이 끝나면 시트의 `data` 탭을 지우거나 스프레드시트를 삭제하는 것을 권합니다.
 - 도구가 하는 네트워크 호출은 입력한 웹 앱 주소로 보내는 요청 하나뿐입니다(실시간 수합을 쓸 때만).
+- 입력 중인 내용과 불러온 개인 키는 그 브라우저에만 저장됩니다. 여럿이 쓰는 컴퓨터에서는 작업을 마친 뒤 도구의 지우기 단추(내 입력 지우기, 개인 키 지우기)로 지워 주세요.
 
 ## 고치는 법
 
@@ -42,7 +43,7 @@
 | `src/app.js`, `src/app.css` | 화면 |
 | `tpl/template.json` | 엑셀 양식 틀 |
 | `apps_script/Code.gs` | 구글 Apps Script 웹 앱(암호문 저장·조회) |
-| `test_engine.js`, `test_sync.js` | 점검 엔진·암호화 시험 |
+| `test_engine.js`, `test_sync.js`, `test_gs.js` | 점검 엔진·암호화·서버 코드 시험 |
 
 ## 로컬 빌드
 
@@ -51,6 +52,7 @@ Node.js 20 이상이 필요합니다.
 ```
 node test_engine.js config.json
 node test_sync.js
+node test_gs.js
 node build.js src config.json tpl/template.json dist/index.html
 ```
 

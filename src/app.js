@@ -188,6 +188,16 @@
     return fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj) }).then(function (r) { return r.json(); });
   }
   function syncErr(e) { var m = String((e && e.message) || e); return m === 'code' ? '제출 암호가 맞지 않습니다' : (m === 'bad' ? '서버가 요청을 받지 않았습니다' : ''); }
+  // 선생님께 보낼 링크: 웹에 올린 도구에서 실시간 수합 설정을 마쳤을 때만 만든다(없으면 '')
+  function teacherLink() {
+    var c = syncCfg();
+    if (!c || !CFG0.sync || !window.Sync || !/^https?:$/.test(location.protocol)) return '';
+    return location.origin + location.pathname + '#s=' + window.Sync.packLink({ u: c.url, c: c.code || '' });
+  }
+  function privacyLine() {
+    if (syncReady()) return '입력한 내용은 암호화되어 담당자에게만 전송됩니다';
+    return location.protocol === 'file:' ? '인터넷 연결 없이 이 파일만으로 동작합니다' : '입력한 내용은 이 컴퓨터에만 저장됩니다';
+  }
 
   // 선생님이 받은 링크(#s=…)의 웹 앱 주소·제출 암호를 저장하고 주소창에서 지운다
   (function takeLink() {
@@ -347,7 +357,7 @@
     app.innerHTML = '';
     var due = fmtDue();
     app.appendChild(h('header', { class: 'top' }, [h('div', { class: 'wrap' }, [
-      h('div', null, [h('h1', { text: CFG.projectName + ' · ' + CFG.area + ' 문구 수합' }), h('div', { class: 'sub', text: CFG.dept + ' · 1·2학년 · 2학기 · 인터넷 연결 없이 이 파일만으로 동작합니다' })]),
+      h('div', null, [h('h1', { text: CFG.projectName + ' · ' + CFG.area + ' 문구 수합' }), h('div', { class: 'sub', text: CFG.dept + ' · 1·2학년 · 2학기 · ' + privacyLine() })]),
       due ? h('div', { class: 'due', text: '마감 ' + due + ' · ' + dday() }) : null,
     ])]));
     var tabs = [['write', '① 문구 작성 (지도교사)'], ['collect', '② 취합·점검 (담당자)'], ['guide', '작성 기준']];
@@ -979,7 +989,7 @@
 
   // ------------------------------------------------------------ 안내문·보고서
   function msgInvite() {
-    var due = fmtDue();
+    var due = fmtDue(), link = teacherLink();
     var lines = [
       '[' + CFG.projectName + '] 생기부(' + CFG.area + ') 문구 작성 요청',
       '',
@@ -987,10 +997,10 @@
       '6~8월에 지도해 주신 「' + CFG.projectName + '」에 참여한 1·2학년 학생의 ' + CFG.area + ' 특기사항 문구를 부탁드립니다.',
       '',
       '■ 방법',
-      '1. 첨부한 html 파일을 내려받아 더블클릭합니다. (크롬·엣지·웨일에서 열리며 인터넷 연결이 필요 없습니다.)',
+      link ? '1. 아래 주소를 눌러 엽니다. (크롬·엣지·웨일에서 열리며 설치할 것이 없습니다.)\n   ' + link : '1. 첨부한 html 파일을 내려받아 더블클릭합니다. (크롬·엣지·웨일에서 열리며 인터넷 연결이 필요 없습니다.)',
       '2. 선생님 성함을 누르고 학생과 문구를 입력합니다. 엑셀에서 복사해 붙여넣어도 됩니다.',
       '3. 기재요령에 어긋나는 표현은 쓰는 동안 바로 표시되니, 표시가 사라질 때까지 고쳐 주세요.',
-      '4. 아래쪽 [제출 파일 저장]을 눌러 만들어진 파일을 저(' + CFG.owner + ')에게 메신저로 보내 주세요.',
+      link ? '4. 입력한 내용은 암호화되어 저(' + CFG.owner + ')에게 자동으로 전송됩니다. 다 쓰신 뒤 아래쪽 "작성을 마쳤습니다"에 표시해 주세요. 파일을 따로 보내실 필요는 없습니다.' : '4. 아래쪽 [제출 파일 저장]을 눌러 만들어진 파일을 저(' + CFG.owner + ')에게 메신저로 보내 주세요.',
       '',
       '■ 마감: ' + (due || '(날짜를 적어 주세요)'),
       '■ 분량: 학생당 ' + Math.floor(CFG.recBytes / 3) + '자 안팎 (' + CFG.area + ' 특기사항은 학년 전체가 ' + Math.floor(CFG.limitBytes / 3) + '자입니다)',
@@ -1000,7 +1010,7 @@
       '■ 대상 프로그램',
     ];
     TEACHERS.forEach(function (t) { lines.push('  - ' + t + ' 선생님: ' + progsOf(t).map(function (p) { return p.title; }).join(', ')); });
-    lines.push('', '기재할 학생이 없는 프로그램은 도구에서 "학생이 없습니다"에 표시한 뒤 저장해 보내 주세요.',
+    lines.push('', '기재할 학생이 없는 프로그램은 도구에서 "학생이 없습니다"에 표시' + (link ? '해 주세요.' : '한 뒤 저장해 보내 주세요.'),
       '문구는 선생님께서 직접 관찰하신 내용으로 써 주세요. 학생이 써 온 글이나 인공지능이 만든 글을 그대로 넣는 것은 기재요령에서 금지하고 있습니다.',
       '', '감사합니다.');
     return lines.join('\n');
@@ -1008,8 +1018,8 @@
   function msgReminder(missing) {
     var due = fmtDue();
     return missing.map(function (t) {
-      return t + ' 선생님, ' + CFG.dept + ' ' + CFG.owner + '입니다. 「' + CFG.projectName + '」 ' + CFG.area + ' 문구(' + progsOf(t).map(function (p) { return p.title; }).join(', ') + ') 제출 파일을 아직 받지 못했습니다.' +
-        (due ? ' 마감은 ' + due + '입니다.' : '') + ' 기재할 학생이 없으면 도구에서 "학생이 없습니다"에 표시한 뒤 저장해 보내 주시면 됩니다. 감사합니다.';
+      return t + ' 선생님, ' + CFG.dept + ' ' + CFG.owner + '입니다. 「' + CFG.projectName + '」 ' + CFG.area + ' 문구(' + progsOf(t).map(function (p) { return p.title; }).join(', ') + ') ' + (teacherLink() ? '문구를' : '제출 파일을') + ' 아직 받지 못했습니다.' +
+        (due ? ' 마감은 ' + due + '입니다.' : '') + ' 기재할 학생이 없으면 도구에서 "학생이 없습니다"에 ' + (teacherLink() ? '표시해 주시면' : '표시한 뒤 저장해 보내 주시면') + ' 됩니다. 감사합니다.';
     }).join('\n\n');
   }
   function msgFixRequests(act, xc) {
@@ -1120,7 +1130,7 @@
         h('div', { class: 'step' }, [h('b', null, [h('span', { class: 'n', text: '3' }), '담당자가 취합']), '받은 파일을 한꺼번에 넣으면 제출 현황, 남은 오류, 겹치는 학생, 닮은 문구가 정리됩니다.']),
         h('div', { class: 'step' }, [h('b', null, [h('span', { class: 'n', text: '4' }), '최종 엑셀']), '학생부 입력 양식 그대로 엑셀이 만들어집니다. ' + CFG.reviewer + '에게 전송합니다.']),
       ]),
-      h('div', { class: 'note', text: '입력한 내용은 이 컴퓨터 안에만 저장되며 인터넷으로 전송되지 않습니다. 이 도구는 문구를 대신 써 주지 않고, 선생님이 쓴 문구가 기준에 맞는지만 확인합니다.' }),
+      h('div', { class: 'note', text: (syncReady() ? '입력한 내용은 이 컴퓨터에 저장되고, 암호화되어 담당자에게만 전송됩니다(담당자의 개인 키로만 풀립니다).' : '입력한 내용은 이 컴퓨터 안에만 저장되며 인터넷으로 전송되지 않습니다.') + ' 이 도구는 문구를 대신 써 주지 않고, 선생님이 쓴 문구가 기준에 맞는지만 확인합니다.' }),
     ]));
     var rules = h('section', { class: 'card' }, [h('h2', { text: '작성 기준' }), h('p', { class: 'muted', text: '2026학년도 학교생활기록부 기재요령(고등학교)의 책자 쪽 번호와 교무 유의사항, 학생부 입력 양식의 유의 사항을 근거로 했습니다.' })]);
     E.RULE_GUIDE.forEach(function (r) { rules.appendChild(h('div', { class: 'rule ' + r.lv }, [h('b', { text: r.title }), r.text, h('div', { class: 'basis', text: '근거 · ' + r.basis })])); });

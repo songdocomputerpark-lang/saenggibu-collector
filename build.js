@@ -1,9 +1,12 @@
 // 소스(css·js) + 설정 + 엑셀 템플릿 → 단일 HTML 도구
-// usage: node build.js <srcDir> <config.json> <template.json> <out.html> [out2.html ...]
+// usage: node build.js <srcDir> <config.json> <template.json> <out.html> [teacher|admin]
+//   teacher(기본): 공개 사이트용 — 작성·제출 현황·작성 방법만.  admin: 담당자용 로컬 파일 — 취합·점검·설정이 더해진다.
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const [srcDir, cfgPath, tplPath, ...outs] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const mode = (argv[argv.length - 1] === 'admin' || argv[argv.length - 1] === 'teacher') ? argv.pop() : 'teacher';
+const [srcDir, cfgPath, tplPath, ...outs] = argv;
 const read = (f) => fs.readFileSync(path.join(srcDir, f), 'utf8');
 const esc = (s) => s.replace(/</g, '\\u003c');
 const parts = { css: read('app.css'), engine: read('engine.js'), xlsxout: read('xlsxout.js'), sync: read('sync.js'), appjs: read('app.js') };
@@ -13,10 +16,11 @@ for (const [k, v] of Object.entries(parts)) {
   if (bad) throw new Error(k + ' 안에 HTML 을 끊는 문자열이 있음');
 }
 const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+cfg.mode = mode;
 const tpl = JSON.parse(fs.readFileSync(tplPath, 'utf8'));
 const html = '<!DOCTYPE html>\n<html lang="ko">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>국제화 교육 프로젝트 생기부 문구 수합 도구</title>\n<style id="css">' + parts.css + '</style>\n</head>\n<body>\n<div id="app"><p style="padding:24px;font:15px sans-serif">화면이 나타나지 않으면 이 파일을 크롬, 엣지, 웨일 브라우저에서 열어 주세요.</p></div>\n' +
   '<script type="application/json" id="cfg">' + esc(JSON.stringify(cfg)) + '</script>\n' +
   '<script type="application/json" id="tpl">' + esc(JSON.stringify(tpl)) + '</script>\n' +
   '<script id="engine">' + parts.engine + '</script>\n<script id="xlsxout">' + parts.xlsxout + '</script>\n<script id="sync">' + parts.sync + '</script>\n<script id="appjs">' + parts.appjs + '</script>\n</body>\n</html>\n';
 for (const o of outs) { fs.mkdirSync(path.dirname(o), { recursive: true }); fs.writeFileSync(o, html, 'utf8'); }
-console.log('built ' + Buffer.byteLength(html, 'utf8') + ' bytes → ' + outs.length + ' file(s)');
+console.log('built [' + mode + '] ' + Buffer.byteLength(html, 'utf8') + ' bytes → ' + outs.length + ' file(s)');

@@ -1,9 +1,10 @@
-/* app.js — 화면(작성 / 취합·점검 / 작성 기준). 인터넷 연결 없이 이 파일 하나로 동작한다. */
+/* app.js — 화면. 공개 사이트(teacher 모드)는 ① 문구 작성·제출 ② 제출 현황 ③ 작성 방법, 담당자용 파일(admin 모드)은 여기에 취합·점검이 더해진다. */
 (function () {
   'use strict';
   var CFG0 = JSON.parse(document.getElementById('cfg').textContent);
   var TPL = JSON.parse(document.getElementById('tpl').textContent);
   var E = window.Engine, X = window.XlsxOut;
+  var MODE = CFG0.mode === 'admin' ? 'admin' : 'teacher';   // 빌드할 때 정해진다. 공개 사이트에는 담당자 화면이 없다
   var app = document.getElementById('app');
   var LS = 'ipsrec1:' + CFG0.version + ':';   // 학기(도구 판)마다 저장 칸을 따로 써서 지난 학기 자료가 섞이지 않게 한다
   var TITLE = '국제화 교육 프로젝트 생기부 문구 수합 도구';
@@ -132,6 +133,7 @@
 
   // ------------------------------------------------------------ 상태
   var S = { tab: load('tab', 'write'), teacher: load('teacher', null), filter: 'all', open: {} };
+  if (['write', 'status', 'guide'].concat(MODE === 'admin' ? ['collect'] : []).indexOf(S.tab) < 0) S.tab = 'write';
   if (TEACHERS.indexOf(S.teacher) < 0) S.teacher = null;
   var W = null;            // 작성 중인 교사의 자료
   var comps = [];          // 화면에 올라온 학생 카드
@@ -139,11 +141,11 @@
   var C = load('c', null) || emptyC();   // 취합 자료(제출본, 담당자 수정, 제외, 담당자 확인, 합친 문구)
   C.acks = C.acks || {}; C.merges = C.merges || {};
   var Cver = 0, cache = { ver: -1 };     // 취합 계산은 자료가 바뀔 때만 다시 한다
-  var saveTimer = null, savedLabel = null, dockSum = null;
+  var saveTimer = null, savedLabel = null, dockSum = null, bandEl = null;
 
   function loadWriter(t) {
     var d = load('w:' + t, null) || { programs: {} };
-    d.final = !!d.final;
+    d.final = !!d.final; d.subAt = d.subAt || ''; d.rev = 0;
     progsOf(t).forEach(function (p) { if (!d.programs[p.id]) d.programs[p.id] = { none: false, entries: [] }; });
     d.teacher = t; W = d;
   }
@@ -154,7 +156,10 @@
     if (savedLabel) savedLabel.textContent = ok ? '이 컴퓨터에 임시 저장됨 · ' + fmtTime(new Date().toISOString()) : '임시 저장을 할 수 없는 환경입니다. 창을 닫기 전에 제출 파일을 저장해 주세요.';
     return ok;
   }
-  function saveWriterSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(flushWriter, 500); scheduleSync(); }
+  function saveWriterSoon() {
+    if (W) { W.rev = (W.rev | 0) + 1; if (W.final) W.final = false; }   // 고치면 제출 상태가 작성 중으로 돌아간다
+    clearTimeout(saveTimer); saveTimer = setTimeout(flushWriter, 500); scheduleSync(); updateBand(); setGo();
+  }
   function saveCollector() { Cver++; if (!save('c', C)) toast('이 컴퓨터에 취합 내용을 저장하지 못했습니다. 창을 닫으면 사라질 수 있습니다.'); }
 
   function headOnly(t) { var hd = E.head(CFG); t = String(t || '').trim(); return t === hd || t === hd + '에 참가하여' || t === hd + '에서'; }
@@ -172,51 +177,65 @@
     return out;
   }
 
-  // ------------------------------------------------------------ 실시간 수합(암호화 전송)
-  // 교사 쪽: 입력 → 공개 키로 암호화 → 담당자가 만든 웹 앱(구글 시트)에 저장.  담당자 쪽: 주기적으로 받아 개인 키로 풀어 취합에 반영.
-  // 네트워크 호출은 사용자가 넣은 웹 앱 주소로의 fetch 뿐이며, 평문 학생 정보와 개인 키는 밖으로 나가지 않는다.
-  var SY = { sendTimer: null, sending: false, again: false, teacher: null, msg: '', msgCls: '', el: null,
+  // ------------------------------------------------------------ 실시간 연결(암호화 전송 · 제출 현황)
+  // 선생님 쪽: 입력 → 공개 키로 암호화 → 서버(구글 시트)에 저장.  제출 현황은 학생 정보가 없는 요약(meta)만 주고받는다.
+  // 담당자 쪽: 암호문을 받아 개인 키로 풀어 취합에 반영한다.
+  // 네트워크 호출은 sync.url 로의 fetch 뿐이며, 평문 학생 정보와 개인 키는 밖으로 나가지 않는다.
+  var SY = { sendTimer: null, sending: false, again: false, teacher: null, msg: '', msgCls: '', el: null, busy: false, goBtn: null,
     pollTimer: null, polling: false, lastPoll: 0, got: 0, cerr: '', cEl: null };
-  function syncCfg() { var c = load('sync', null); return (c && typeof c.url === 'string' && c.url) ? c : null; }
+  var ST = { timer: null, busy: false, loaded: false, rows: {}, state: {}, prevAt: {}, changed: [], err: '', at: 0, view: null };
+  function syncCfg() {
+    var c = load('sync', null);
+    if (c && typeof c.url === 'string' && c.url) return c;
+    var s = CFG0.sync;
+    return (s && typeof s.url === 'string' && /^https:\/\//.test(s.url)) ? { url: s.url, code: s.code || '' } : null;
+  }
   function syncReady() { return !!(CFG0.sync && CFG0.sync.pub && window.Sync && syncCfg()); }
+  function statusReady() { return !!(CFG0.sync && CFG0.sync.room && syncCfg()); }
   function pollable() { return !!(CFG0.sync && CFG0.sync.room && window.Sync && syncCfg() && load('priv', null)); }
   function pollMs() { return (CFG0.sync && CFG0.sync.pollMs) || 10000; }
   function sendMs() { return (CFG0.sync && CFG0.sync.sendMs) || 5000; }
+  function retryMs() { return (CFG0.sync && CFG0.sync.retryMs) || 15000; }
   function hhmm(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
   function hhmmss(d) { return hhmm(d) + ':' + pad2(d.getSeconds()); }
+  function reduced() { try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; } }
   function postJson(url, obj) {
-    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj) }).then(function (r) { return r.json(); });
+    var ac = window.AbortController ? new AbortController() : null, tm = ac ? setTimeout(function () { ac.abort(); }, 20000) : null;
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj), signal: ac ? ac.signal : undefined })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { if (tm) clearTimeout(tm); return j; }, function (e) { if (tm) clearTimeout(tm); throw e; });
   }
-  function syncErr(e) { var m = String((e && e.message) || e); return m === 'code' ? '제출 암호가 맞지 않습니다' : (m === 'bad' ? '서버가 요청을 받지 않았습니다' : ''); }
-  // 선생님께 보낼 링크: 웹에 올린 도구에서 실시간 수합 설정을 마쳤을 때만 만든다(없으면 '')
-  function teacherLink() {
-    var c = syncCfg();
-    if (!c || !CFG0.sync || !window.Sync || !/^https?:$/.test(location.protocol)) return '';
-    return location.origin + location.pathname + '#s=' + window.Sync.packLink({ u: c.url, c: c.code || '' });
-  }
+  function syncErr(e) { var m = String((e && e.message) || e); return m === 'code' ? '제출 암호가 맞지 않습니다' : (m === 'bad' ? '서버가 요청을 받지 않았습니다' : (m === 'server' ? '서버에 문제가 생겼습니다' : '')); }
   function privacyLine() {
-    if (syncReady()) return '입력한 내용은 암호화되어 담당자에게만 전송됩니다';
+    if (syncReady()) return '입력한 내용은 암호화되어 담당자에게만 전달됩니다';
     return location.protocol === 'file:' ? '인터넷 연결 없이 이 파일만으로 동작합니다' : '입력한 내용은 이 컴퓨터에만 저장됩니다';
   }
 
-  // 선생님이 받은 링크(#s=…)의 웹 앱 주소·제출 암호를 저장하고 주소창에서 지운다
-  (function takeLink() {
-    var m = /[#&]s=([A-Za-z0-9_\-]+)/.exec(location.hash || '');
-    if (!m) return;
-    try {
-      var o = window.Sync.unpackLink(m[1]);
-      if (o && typeof o.u === 'string' && /^https:\/\//.test(o.u)) save('sync', { url: o.u, code: String(o.c || '') });
-    } catch (e) { /* 깨진 링크는 무시 */ }
-    try { history.replaceState(null, '', location.pathname + location.search); } catch (e2) { /* 주소를 못 바꿔도 동작에는 문제없다 */ }
-  })();
+  // ---- 학생 정보가 없는 요약(meta): 학생 수, 프로그램별 학생 수(-1 = 학생 없음), 고칠 곳, 확인할 곳
+  function metaOf(sub) {
+    var names = [], n = 0, e = 0, w = 0, p = {};
+    sub.programs.forEach(function (pg) { pg.entries.forEach(function (en) { if (en.name) names.push(en.name); }); });
+    sub.programs.forEach(function (pg) {
+      if (pg.none) { p[pg.id] = -1; return; }
+      p[pg.id] = pg.entries.length; n += pg.entries.length;
+      if (!pg.entries.length) e++;
+      pg.entries.forEach(function (en) {
+        var acks = {}; (en.acks || []).forEach(function (k) { acks[k] = 1; });
+        var chk = E.check(en.text, { cfg: CFG, selfName: en.name, otherNames: names, teacherNames: TEACHERS, acks: acks });
+        e += chk.counts.error; w += chk.counts.warn;
+        if (!en.grade || !en.cls || !en.num || !en.name) e++;
+      });
+    });
+    return JSON.stringify({ f: sub.final ? 1 : 0, n: n, p: p, e: e, w: w });
+  }
 
-  // ---- 교사 쪽
+  // ---- 선생님 쪽: 자동 저장(작성 중)과 제출
   function setSyncMsg(msg, cls) { SY.msg = msg; SY.msgCls = cls || ''; if (SY.el) { SY.el.textContent = msg; SY.el.className = 'syncst ' + (cls || ''); } }
   function scheduleSync(ms) {
     if (!W || !syncReady()) return;
     SY.teacher = W.teacher;
-    clearTimeout(SY.sendTimer); SY.sendTimer = setTimeout(function () { sendNow(false); }, ms == null ? sendMs() : ms);
-    setSyncMsg('전송 대기', 'wait');
+    clearTimeout(SY.sendTimer); SY.sendTimer = setTimeout(sendNow, ms == null ? sendMs() : ms);
+    setSyncMsg('저장 대기 중…', 'wait');
   }
   // 교사 t 의 지금 입력을 제출본으로 만든다(화면에 올라온 교사가 아니면 저장된 임시본으로)
   function subFor(t) {
@@ -225,32 +244,269 @@
     var keep = W; W = d; W.teacher = t;
     try { return buildSubmission(); } finally { W = keep; }
   }
-  async function sendNow(manual) {
+  // 한 번 보낸다. 실패하면 예외. final 이 주어지면 제출(true)·작성 중(false)으로 못 박는다.
+  async function putSub(t, final) {
+    flushWriter();
+    var sub = subFor(t); if (!sub) throw new Error('empty');
+    if (final != null) sub.final = !!final;
+    var sc = syncCfg();
+    var blob = await window.Sync.seal(sub, CFG0.sync.pub);
+    var j = await postJson(sc.url, { op: 'put', room: CFG0.sync.room, who: TEACHERS.indexOf(t), at: sub.savedAt, code: sc.code || '', blob: blob, meta: metaOf(sub) });
+    if (!j || !j.ok) throw new Error((j && j.err) || 'fail');
+    return sub;
+  }
+  async function sendNow() {
     clearTimeout(SY.sendTimer); SY.sendTimer = null;
     var t = SY.teacher || (W && W.teacher);
     if (!t || !syncReady()) return;
     if (SY.sending) { SY.again = true; return; }
     SY.sending = true;
+    setSyncMsg('저장하는 중…', 'wait');
     try {
-      flushWriter();
-      var sub = subFor(t); if (!sub) return;
-      var sc = syncCfg();
-      var blob = await window.Sync.seal(sub, CFG0.sync.pub);
-      var j = await postJson(sc.url, { op: 'put', room: CFG0.sync.room, who: TEACHERS.indexOf(t), at: sub.savedAt, code: sc.code || '', blob: blob });
-      if (!j || !j.ok) throw new Error((j && j.err) || 'fail');
-      setSyncMsg('실시간 전송 ' + hhmm(new Date()) + ' 완료', 'ok');
-      if (manual) toast('담당자에게 전송했습니다.');
+      await putSub(t);
+      setSyncMsg('자동 저장됨 ' + hhmm(new Date()), 'ok');
     } catch (e) {
-      var why = syncErr(e);
-      setSyncMsg('전송 실패 — 다시 시도' + (why ? ' (' + why + ')' : ''), 'bad');
-      if (manual) toast('전송하지 못했습니다.' + (why ? ' ' + why + '.' : ' 인터넷 연결과 웹 앱 주소를 확인해 주세요.') + ' 입력한 내용은 그대로 남아 있습니다.');
+      setSyncMsg('서버에 보내지 못했습니다 · 다시 시도 중', 'bad');
+      clearTimeout(SY.sendTimer); SY.sendTimer = setTimeout(sendNow, retryMs());
     } finally {
       SY.sending = false;
       if (SY.again) { SY.again = false; scheduleSync(2000); }
     }
   }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-  // ---- 담당자 쪽
+  function submitNow() {
+    if (SY.busy || !W) return;
+    flushWriter(); refreshAll();
+    var pr = submitProblems();
+    if (!pr.problems.length) return doSubmit();
+    modal('제출하기 전에 확인해 주세요', [h('ul', null, pr.problems.map(function (t) { return h('li', { text: t }); })), h('p', { class: 'muted', text: '그대로 제출해도 되지만, 담당자가 취합할 때 같은 항목이 다시 표시됩니다.' })], function (close) {
+      return [h('button', { class: 'btn pri', text: '돌아가서 고치기', onclick: close }), h('button', { class: 'btn', text: '그대로 제출', onclick: function () { close(); doSubmit(); } })];
+    });
+  }
+  async function doSubmit() {
+    var Wt = W, t = Wt.teacher;
+    if (!syncReady()) return submitFail('서버 주소가 아직 연결되어 있지 않습니다.');
+    SY.busy = true; setGo();
+    clearTimeout(SY.sendTimer); SY.sendTimer = null;
+    for (var i = 0; SY.sending && i < 100; i++) await sleep(100);   // 진행 중인 자동 저장이 끝나기를 기다린다
+    var rev0 = Wt.rev | 0, prevFinal = Wt.final;
+    Wt.final = true;
+    try {
+      var sub = await putSub(t, true);
+      Wt.subAt = sub.savedAt; Wt.final = ((Wt.rev | 0) === rev0);   // 보내는 사이에 또 고쳤다면 작성 중으로 둔다
+      save('w:' + t, Wt);
+      SY.busy = false; setGo(); updateBand();
+      setSyncMsg('제출됨 ' + hhmm(new Date()), 'ok');
+      if (W === Wt) successModal(sub);
+    } catch (e) {
+      Wt.final = prevFinal; save('w:' + t, Wt);
+      SY.busy = false; setGo(); updateBand();
+      var why = syncErr(e);
+      setSyncMsg('제출하지 못했습니다', 'bad');
+      submitFail('서버에 연결하지 못했습니다' + (why ? ' (' + why + ')' : '') + '.');
+    }
+  }
+  function submitFail(reason) {
+    var lnk = h('button', { class: 'lnk', text: '제출 파일 저장', onclick: function () { fileSubmit(); } });
+    modal('제출하지 못했습니다', [
+      h('p', { text: reason + ' 입력한 내용은 이 컴퓨터에 그대로 남아 있습니다.' }),
+      h('p', { class: 'muted' }, ['인터넷 연결을 확인하고 다시 눌러 주세요. 계속 안 되면 ', lnk, '으로 파일을 저장해 ' + CFG.owner + ' 선생님께 메신저로 보내 주세요.']),
+    ], function (close) {
+      return [h('button', { class: 'btn', text: '닫기', onclick: close }), h('button', { class: 'btn pri', text: '다시 제출', onclick: function () { close(); submitNow(); } })];
+    });
+  }
+  function okSvg() {
+    var NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg');
+    s.setAttribute('viewBox', '0 0 80 80'); s.setAttribute('class', 'okmark'); s.setAttribute('aria-hidden', 'true');
+    var c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', '40'); c.setAttribute('cy', '40'); c.setAttribute('r', '36'); c.setAttribute('class', 'okc');
+    var p = document.createElementNS(NS, 'path'); p.setAttribute('d', 'M24 41 L35 52 L56 29'); p.setAttribute('class', 'okp');
+    s.appendChild(c); s.appendChild(p);
+    return s;
+  }
+  function successModal(sub) {
+    var tot = 0; sub.programs.forEach(function (p) { if (!p.none) tot += p.entries.length; });
+    var list = h('ul', { class: 'sumlist' }, sub.programs.map(function (p) {
+      return h('li', null, [h('span', { text: p.title }), h('b', { text: p.none ? '학생 없음' : p.entries.length + '명' })]);
+    }));
+    var bg = modal('제출이 완료되었습니다', [
+      h('div', { class: 'okwrap' }, [okSvg()]),
+      h('p', { class: 'okmsg', text: sub.teacher + ' 선생님, 수고하셨습니다. ' + hhmm(new Date(sub.savedAt)) + '에 ' + CFG.owner + ' 선생님께 전달했습니다.' }),
+      list,
+      h('p', { class: 'muted', text: '합계 학생 ' + tot + '명 · 제출한 뒤에 고치면 다시 제출해 주세요.' }),
+    ], function (close) {
+      return [
+        h('button', { class: 'btn', text: '엑셀로 받기(보관용)', onclick: function () { saveOwnXlsx(); } }),
+        h('button', { class: 'btn pri', text: '제출 현황 보기', onclick: function () { close(); S.tab = 'status'; save('tab', S.tab); render(); window.scrollTo(0, 0); } }),
+      ];
+    });
+    bg.firstChild.classList.add('okmodal');
+    confetti(120);
+  }
+
+  // ---- 색종이(캔버스)
+  function confetti(n) {
+    if (reduced()) return;
+    var cv = document.createElement('canvas'); cv.className = 'confetti'; cv.setAttribute('aria-hidden', 'true');
+    cv.width = Math.max(300, window.innerWidth); cv.height = Math.max(300, window.innerHeight);
+    var g = cv.getContext && cv.getContext('2d'); if (!g) return;
+    document.body.appendChild(cv);
+    var cols = ['#4f46e5', '#7c3aed', '#f59e0b', '#10b981', '#ef4444', '#06b6d4', '#ec4899'], ps = [], i, DUR = 2800, t0 = Date.now();
+    for (i = 0; i < n; i++) ps.push({ x: Math.random() * cv.width, y: -20 - Math.random() * cv.height * 0.4, vx: (Math.random() - 0.5) * 4, vy: 2 + Math.random() * 4, s: 6 + Math.random() * 7, r: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.3, c: cols[Math.floor(Math.random() * cols.length)] });
+    (function frame() {
+      var el = Date.now() - t0; g.clearRect(0, 0, cv.width, cv.height);
+      ps.forEach(function (p) {
+        p.x += p.vx; p.y += p.vy; p.vy += 0.05; p.r += p.vr;
+        g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.globalAlpha = Math.max(0, 1 - el / DUR); g.fillStyle = p.c; g.fillRect(-p.s / 2, -p.s / 3, p.s, p.s * 0.6); g.restore();
+      });
+      if (el < DUR) requestAnimationFrame(frame);
+    })();
+    setTimeout(function () { if (cv.parentNode) cv.remove(); }, DUR + 300);
+  }
+
+  // ---- 제출 현황(선생님·담당자 공통): 10초마다 status 조회, 창이 보일 때만
+  function parseMeta(s) {
+    var m = null; try { m = typeof s === 'string' ? JSON.parse(s) : s; } catch (e) { m = null; }
+    if (!m || typeof m !== 'object') m = {};
+    var p = {}; if (m.p && typeof m.p === 'object') Object.keys(m.p).forEach(function (k) { p[k] = +m.p[k] || 0; });
+    return { f: +m.f === 1 ? 1 : 0, n: +m.n || 0, p: p, e: +m.e || 0, w: +m.w || 0, ok: m.f != null };
+  }
+  function stateOf(i) { var r = ST.rows[i]; return r ? (r.meta.f === 1 ? 'done' : 'draft') : 'none'; }
+  var STATE_TXT = { none: '미제출', draft: '작성 중', done: '제출 완료' };
+  function stopStatus() { clearTimeout(ST.timer); ST.timer = null; }
+  function scheduleStatus(ms) { stopStatus(); ST.timer = setTimeout(function () { ST.timer = null; if (S.tab === 'status' && document.visibilityState !== 'hidden') statusOnce(); }, ms); }
+  async function statusOnce() {
+    if (ST.busy || !statusReady()) return;
+    ST.busy = true;
+    try {
+      var sc = syncCfg();
+      var j = await postJson(sc.url, { op: 'status', room: CFG0.sync.room, code: sc.code || '' });
+      if (!j || !j.ok || !Array.isArray(j.rows)) throw new Error((j && j.err) || 'fail');
+      ST.err = ''; ST.at = Date.now();
+      applyStatus(j.rows);
+    } catch (e) { ST.err = 'conn'; }
+    finally {
+      ST.busy = false; paintStatus();
+      if (S.tab === 'status' && document.visibilityState !== 'hidden') scheduleStatus(pollMs());
+    }
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (S.tab === 'status' && document.visibilityState === 'visible' && !ST.busy) { stopStatus(); statusOnce(); }
+    else if (document.visibilityState === 'hidden') stopStatus();
+  });
+  function names3(ids) { var n = ids.map(function (i) { return TEACHERS[i]; }); return n.length > 3 ? n.slice(0, 3).join(', ') + ' 외 ' + (n.length - 3) + '명' : n.join(', '); }
+  function applyStatus(rows) {
+    var map = {};
+    rows.forEach(function (r) {
+      var w = +(r && r.who);
+      if (!r || !(w >= 0 && w < TEACHERS.length) || r.at == null) return;
+      var at = String(r.at);
+      if (!map[w] || at > map[w].at) map[w] = { at: at, meta: parseMeta(r.meta) };
+    });
+    var had = ST.loaded, prev = ST.state, prevAt = ST.prevAt, now = {}, nat = {}, changed = [], done = [];
+    ST.rows = map;
+    TEACHERS.forEach(function (t, i) {
+      now[i] = stateOf(i); nat[i] = map[i] ? map[i].at : '';
+      if (!had) return;
+      if (prev[i] !== now[i]) { changed.push(i); if (now[i] === 'done') done.push(i); }
+      else if (now[i] === 'done' && prevAt[i] !== nat[i]) { changed.push(i); done.push(i); }
+    });
+    var allBefore = had && TEACHERS.every(function (t, i) { return prev[i] === 'done'; });
+    var allNow = TEACHERS.every(function (t, i) { return now[i] === 'done'; });
+    ST.state = now; ST.prevAt = nat; ST.loaded = true; ST.changed = changed;
+    if (had && allNow && !allBefore) { toast('모든 선생님이 제출했습니다. 감사합니다.'); confetti(180); }
+    else if (done.length) toast(names3(done) + ' 선생님이 제출했습니다');
+  }
+  function sv(tag, a) { var el = document.createElementNS('http://www.w3.org/2000/svg', tag); Object.keys(a || {}).forEach(function (k) { el.setAttribute(k, a[k]); }); return el; }
+  function agoText(iso) {
+    var t = new Date(iso).getTime(); if (isNaN(t)) return '';
+    var s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 45) return '방금 전';
+    if (s < 3600) return Math.max(1, Math.round(s / 60)) + '분 전';
+    if (s < 86400) return Math.floor(s / 3600) + '시간 전';
+    return Math.floor(s / 86400) + '일 전';
+  }
+  function countTo(el, to) {
+    var from = +(el._v || 0); el._v = to;
+    clearInterval(el._t);
+    if (from === to || reduced()) { el.textContent = String(to); return; }
+    var k = 0, N = 14;
+    el._t = setInterval(function () { k++; el.textContent = String(Math.round(from + (to - from) * Math.min(1, k / N))); if (k >= N) { clearInterval(el._t); el.textContent = String(to); } }, 40);
+  }
+  var DONUT_R = 56, DONUT_L = 2 * Math.PI * DONUT_R;
+  function viewStatus() {
+    var root = h('div');
+    if (!statusReady()) {
+      root.appendChild(h('section', { class: 'card empty' }, [h('h2', { text: '제출 현황' }), h('p', { class: 'muted', text: '실시간 제출 현황은 서버 주소가 연결되면 이곳에 표시됩니다. 아직 연결되지 않았다면 [문구 작성·제출] 탭에서 입력해 두고, 제출은 제출하기 버튼의 안내를 따라 주세요.' })]));
+      return root;
+    }
+    var V = { cards: {}, lg: {} };
+    var svg = sv('svg', { viewBox: '0 0 140 140', class: 'donut', role: 'img', 'aria-label': '제출 현황 도넛 그래프' });
+    svg.appendChild(sv('circle', { cx: 70, cy: 70, r: DONUT_R, class: 'dtrack' }));
+    V.sDraft = sv('circle', { cx: 70, cy: 70, r: DONUT_R, class: 'dseg draft', transform: 'rotate(-90 70 70)' });
+    V.sDone = sv('circle', { cx: 70, cy: 70, r: DONUT_R, class: 'dseg done', transform: 'rotate(-90 70 70)' });
+    [V.sDraft, V.sDone].forEach(function (c) { c.style.strokeDasharray = '0 ' + DONUT_L; c.style.strokeDashoffset = '0'; svg.appendChild(c); });
+    V.num = h('b', { class: 'dc-n', text: '0' }); V.tot = h('span', { class: 'dc-t', text: ' / ' + TEACHERS.length + '명 제출' });
+    V.liveTxt = h('span', { text: '연결하는 중…' });
+    V.live = h('div', { class: 'live wait' }, [h('i'), V.liveTxt]);
+    function lg(k, cls) { V.lg[k] = h('b', { text: '0' }); return h('li', null, [h('i', { class: 'dot ' + cls }), STATE_TXT[k], V.lg[k]]); }
+    root.appendChild(h('section', { class: 'card hero-st' }, [
+      h('div', { class: 'donut-wrap' }, [svg, h('div', { class: 'donut-c' }, [V.num, V.tot])]),
+      h('div', { class: 'hero-side' }, [h('h2', { text: '제출 현황' }), V.live, h('ul', { class: 'legend' }, [lg('done', 'done'), lg('draft', 'draft'), lg('none', 'none')]),
+        h('p', { class: 'muted', text: '학생 이름과 문구는 이 화면에 표시되지 않습니다. 학생 수와 점검 결과 건수만 보입니다.' })]),
+    ]));
+    var grid = h('div', { class: 'tgrid' });
+    TEACHERS.forEach(function (t, i) {
+      var c = { av: h('div', { class: 'av c' + (i % 6), text: t.charAt(0) }), badge: h('span', { class: 'sbadge' }), chips: h('div', { class: 'pchips' }), ago: h('span', { class: 'ago' }), chk: h('span', { class: 'chkwrap' }) };
+      c.el = h('div', { class: 'tcard st-none' + (S.teacher === t ? ' me' : ''), 'data-who': String(i) }, [
+        c.av, h('div', { class: 'tc-main' }, [h('div', { class: 'tc-top' }, [h('b', { class: 'tc-name', text: t }), c.badge]), c.chips, h('div', { class: 'tc-foot' }, [c.ago, c.chk])]),
+      ]);
+      V.cards[i] = c; grid.appendChild(c.el);
+    });
+    V.grid = grid; root.appendChild(grid);
+    ST.view = V;
+    paintStatus(true);
+    return root;
+  }
+  function paintStatus(first) {
+    var V = ST.view; if (!V) return;
+    var n = TEACHERS.length, c = { none: 0, draft: 0, done: 0 };
+    TEACHERS.forEach(function (t, i) { c[stateOf(i)]++; });
+    var dl = c.done / n * DONUT_L, pl = c.draft / n * DONUT_L;
+    function seg(el, len, off) { setTimeout(function () { el.style.strokeDasharray = len + ' ' + (DONUT_L - len); el.style.strokeDashoffset = String(-off); }, first ? 60 : 0); }
+    seg(V.sDone, dl, 0); seg(V.sDraft, pl, dl);
+    countTo(V.num, c.done);
+    V.lg.done.textContent = String(c.done); V.lg.draft.textContent = String(c.draft); V.lg.none.textContent = String(c.none);
+    if (ST.err) { V.live.className = 'live bad'; V.liveTxt.textContent = '연결이 잠시 끊겼습니다 · 다시 시도 중'; }
+    else if (ST.loaded) { V.live.className = 'live'; V.liveTxt.textContent = '실시간 · ' + hhmmss(new Date(ST.at)) + ' 갱신'; }
+    else { V.live.className = 'live wait'; V.liveTxt.textContent = '연결하는 중…'; }
+    TEACHERS.forEach(function (t, i) {
+      var cd = V.cards[i], st = stateOf(i), r = ST.rows[i];
+      cd.el.className = 'tcard st-' + st + (S.teacher === t ? ' me' : '') + (V.cards[i].glow ? ' glow' : '');
+      cd.badge.className = 'sbadge ' + st; cd.badge.textContent = ST.loaded ? STATE_TXT[st] : '확인 중';
+      cd.chips.innerHTML = '';
+      progsOf(t).forEach(function (p) {
+        var k = r ? r.meta.p[p.id] : null, txt = null;
+        if (r && k != null) txt = k < 0 ? '학생 없음' : k + '명';
+        cd.chips.appendChild(h('span', { class: 'pchip' + (k != null && k < 0 ? ' zero' : '') }, [p.title, txt ? h('b', { text: txt }) : null]));
+      });
+      cd.ago.textContent = r ? agoText(r.at) : (ST.loaded ? '아직 받은 내용이 없습니다' : '');
+      cd.chk.innerHTML = '';
+      if (r && r.meta.ok) {
+        if (!r.meta.e) cd.chk.appendChild(h('span', { class: 'kchip ok', text: '기준 점검 통과' }));
+        else cd.chk.appendChild(h('span', { class: 'kchip bad', text: '고칠 곳 ' + r.meta.e }));
+        if (r.meta.w) cd.chk.appendChild(h('span', { class: 'kchip warn', text: '확인할 곳 ' + r.meta.w }));
+      }
+    });
+    (ST.changed || []).forEach(function (i) {
+      var cd = V.cards[i]; if (!cd) return;
+      cd.glow = true; cd.el.classList.add('glow');
+      setTimeout(function () { cd.glow = false; cd.el.classList.remove('glow'); }, 3200);
+    });
+    ST.changed = [];
+  }
+
+  // ---- 담당자 쪽: 암호문을 받아 취합에 반영
   function stopPoll() { clearTimeout(SY.pollTimer); SY.pollTimer = null; }
   function schedulePoll(ms) { stopPoll(); SY.pollTimer = setTimeout(function () { SY.pollTimer = null; pollOnce(false); }, ms); }
   function cStatText() {
@@ -267,20 +523,24 @@
     SY.polling = true;
     try {
       var sc = syncCfg(), priv = load('priv', null);
-      var j = await postJson(sc.url, { op: 'list', room: CFG0.sync.room, code: sc.code || '' });
+      var j = await postJson(sc.url, { op: 'list', room: CFG0.sync.room, code: sc.code || '', all: true });
       if (!j || !j.ok || !Array.isArray(j.rows)) throw new Error((j && j.err) || 'fail');
-      var subs = [], i;
+      var best = {}, who = {}, i, rw, t;
       for (i = 0; i < j.rows.length; i++) {
+        rw = j.rows[i]; t = TEACHERS[rw.who]; if (!t) continue;
+        who[t] = 1;
+        // 이미 받은 것과 같거나 더 오래된 기록은 풀어 볼 필요가 없다
+        if (C.subs[t] && String(C.subs[t].savedAt) >= String(rw.at)) continue;
         try {
-          var s = await window.Sync.open(j.rows[i].blob, priv);
-          if (s && s.app === 'ips-record' && s.teacher === TEACHERS[j.rows[i].who]) subs.push(s);
+          var s = await window.Sync.open(rw.blob, priv);
+          if (s && s.app === 'ips-record' && s.teacher === t && (!best[t] || String(s.savedAt) > String(best[t].savedAt))) best[t] = s;
         } catch (e) { /* 풀리지 않는 행(다른 키로 만든 것 등)은 건너뛴다 */ }
       }
-      SY.cerr = ''; SY.lastPoll = Date.now(); SY.got = subs.length;
+      SY.cerr = ''; SY.lastPoll = Date.now(); SY.got = Object.keys(who).length;
       if (document.querySelector('.modal-bg')) { setCStat(); return; }   // 창이 떠 있으면 다음 차례에 반영
       var changed = false, touched = false;
-      subs.forEach(function (sb) {
-        try { var a = acceptSub(sb); if (a.changed) changed = true; if (a.res === 'new' || a.res === 'same') touched = true; } catch (e2) { /* 형식이 맞지 않는 제출본은 건너뛴다 */ }
+      Object.keys(best).forEach(function (k) {
+        try { var a = acceptSub(best[k]); if (a.changed) changed = true; if (a.res === 'new' || a.res === 'same') touched = true; } catch (e2) { /* 형식이 맞지 않는 제출본은 건너뛴다 */ }
       });
       if (touched) saveCollector();
       if (changed && S.tab === 'collect') { var y = window.scrollY; render(); window.scrollTo(0, y); } else setCStat();
@@ -296,7 +556,7 @@
   function syncCard() {
     var card = h('section', { class: 'card' }, [h('h2', { text: '실시간 수합' })]);
     if (!CFG0.sync || !window.Sync) { card.appendChild(h('p', { class: 'muted', text: cStatText() + ' 아래 제출 파일 방식으로 모아 주세요.' })); return card; }
-    var sc = load('sync', null) || {};
+    var sc = syncCfg() || {};
     var fUrl = h('input', { value: sc.url || '', placeholder: 'https://script.google.com/macros/s/…/exec', 'aria-label': '웹 앱 주소' });
     var fCode = h('input', { value: sc.code || '', placeholder: '제출 암호(없으면 비워 둠)', 'aria-label': '제출 암호' });
     var keyIn = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
@@ -327,7 +587,7 @@
       rd.readAsText(f, 'utf-8');
     });
     SY.cEl = h('span', { class: 'syncst', text: cStatText() });
-    card.appendChild(h('p', { class: 'muted', text: '선생님이 쓰는 문구가 암호화되어 이곳으로 자동 전송됩니다. 이 창이 열려 있는 동안 주기적으로 확인해 아래 제출 현황에 반영합니다. 암호는 이 컴퓨터에 있는 개인 키 파일로만 풀립니다.' }));
+    card.appendChild(h('p', { class: 'muted', text: '선생님이 쓰는 문구가 암호화되어 서버에 모입니다. 이 창이 열려 있는 동안 주기적으로 받아 아래 취합에 반영합니다. 암호는 이 컴퓨터에 있는 개인 키 파일로만 풀립니다. 웹 앱 주소는 보통 설정 파일에 들어 있으니 비워 둬도 됩니다.' }));
     card.appendChild(h('div', { class: 'form' }, [
       h('label', { text: '웹 앱 주소' }), fUrl,
       h('label', { text: '제출 암호(선택)' }), fCode,
@@ -335,12 +595,6 @@
     ]));
     card.appendChild(h('div', { class: 'tools' }, [
       h('button', { class: 'btn', text: '개인 키 파일 불러오기', onclick: function () { keyIn.click(); } }),
-      h('button', { class: 'btn', text: '선생님께 보낼 링크 복사', onclick: function () {
-        if (!saveCfg()) return;
-        var c = syncCfg(); if (!c) return toast('먼저 웹 앱 주소를 입력해 주세요.');
-        var link = (location.protocol === 'file:' ? 'file://' : location.origin) + location.pathname + '#s=' + window.Sync.packLink({ u: c.url, c: c.code || '' });
-        copyText(link).then(function (ok) { toast(ok ? '링크를 복사했습니다. 메신저로 선생님들께 보내세요.' : '복사하지 못했습니다.'); });
-      } }),
       h('button', { class: 'btn', text: '지금 확인', disabled: !pollable(), onclick: function () { SY.cerr = ''; pollOnce(); } }),
       h('button', { class: 'btn ghost danger', text: '개인 키 지우기', disabled: !hasKey, onclick: function () { if (confirm('이 컴퓨터에 불러온 개인 키를 지울까요? 실시간 수합이 멈추며, 키 파일이 있어야 다시 시작할 수 있습니다.')) { drop('priv'); SY.lastPoll = 0; render(); } } }),
       keyIn,
@@ -351,24 +605,34 @@
   }
 
   // ------------------------------------------------------------ 화면: 공통 틀
+  function tabList() {
+    return MODE === 'admin'
+      ? [['write', '① 문구 작성·제출'], ['status', '② 제출 현황'], ['collect', '③ 취합·점검 (담당자)'], ['guide', '④ 작성 방법']]
+      : [['write', '① 문구 작성·제출'], ['status', '② 제출 현황'], ['guide', '③ 작성 방법']];
+  }
   function render() {
-    flushWriter(); stopPoll();
-    comps = []; savedLabel = null; dockSum = null; SY.el = null; SY.cEl = null;
+    flushWriter(); stopPoll(); stopStatus();
+    comps = []; savedLabel = null; dockSum = null; bandEl = null; SY.el = null; SY.cEl = null; SY.goBtn = null; ST.view = null;
     app.innerHTML = '';
     var due = fmtDue();
-    app.appendChild(h('header', { class: 'top' }, [h('div', { class: 'wrap' }, [
-      h('div', null, [h('h1', { text: CFG.projectName + ' · ' + CFG.area + ' 문구 수합' }), h('div', { class: 'sub', text: CFG.dept + ' · 1·2학년 · 2학기 · ' + privacyLine() })]),
+    app.appendChild(h('header', { class: 'top' }, [h('div', { class: 'wrap hero' }, [
+      h('div', { class: 'brand' }, [
+        h('div', { class: 'eyebrow', text: CFG.dept + (MODE === 'admin' ? ' · 담당자용' : '') }),
+        h('h1', { text: CFG.projectName + ' · ' + CFG.area + ' 문구 수합' }),
+        h('div', { class: 'sub', text: '1·2학년 · 2학기 · ' + privacyLine() }),
+      ]),
       due ? h('div', { class: 'due', text: '마감 ' + due + ' · ' + dday() }) : null,
     ])]));
-    var tabs = [['write', '① 문구 작성 (지도교사)'], ['collect', '② 취합·점검 (담당자)'], ['guide', '작성 기준']];
-    app.appendChild(h('nav', { class: 'tabs' }, [h('div', { class: 'wrap' }, tabs.map(function (t) {
-      return h('button', { class: S.tab === t[0] ? 'on' : '', text: t[1], onclick: function () { S.tab = t[0]; save('tab', S.tab); render(); window.scrollTo(0, 0); } });
-    }))]));
+    app.appendChild(h('nav', { class: 'tabs', role: 'tablist' }, [h('div', { class: 'wrap' }, [h('div', { class: 'seg' }, tabList().map(function (t) {
+      return h('button', { class: S.tab === t[0] ? 'on' : '', role: 'tab', 'aria-selected': S.tab === t[0] ? 'true' : 'false', text: t[1], onclick: function () { S.tab = t[0]; save('tab', S.tab); render(); window.scrollTo(0, 0); } });
+    }))])]));
     var main = h('main', { class: 'wrap' });
-    main.appendChild(S.tab === 'write' ? viewWrite() : (S.tab === 'collect' ? viewCollect() : viewGuide()));
+    main.appendChild(S.tab === 'write' ? viewWrite() : (S.tab === 'status' ? viewStatus() : (S.tab === 'collect' ? viewCollect() : viewGuide())));
     app.appendChild(main);
     if (S.tab === 'write' && S.teacher) app.appendChild(dock());
     requestAnimationFrame(refreshAll);
+    updateBand();
+    if (S.tab === 'status' && statusReady() && document.visibilityState !== 'hidden') statusOnce();
     if (S.tab === 'collect' && pollable()) schedulePoll(Math.max(300, pollMs() - (Date.now() - SY.lastPoll)));
   }
 
@@ -377,7 +641,7 @@
     var root = h('div');
     root.appendChild(h('section', { class: 'card' }, [
       h('h2', { text: '1. 선생님 성함을 눌러 주세요' }),
-      h('p', { class: 'muted', text: '성함을 누르면 운영계획서에 적힌 담당 프로그램이 나타납니다. 입력하는 내용은 ' + (syncReady() ? '이 컴퓨터에 임시 저장되고, 암호화되어 담당자에게 자동으로 전송됩니다(하단 표시 참고).' : '이 컴퓨터에만 임시 저장되고 밖으로 전송되지 않습니다.') }),
+      h('p', { class: 'muted', text: '성함을 누르면 운영계획서에 적힌 담당 프로그램이 나타납니다. 입력하는 내용은 이 컴퓨터에 임시 저장되고' + (syncReady() ? ', 암호화되어 담당자에게 자동으로 전달됩니다(아래 표시줄 참고).' : '. 다 쓰면 아래 제출하기를 눌러 주세요.') }),
       h('div', { class: 'chips' }, TEACHERS.map(function (t) {
         return h('button', { class: 'chip' + (S.teacher === t ? ' on' : ''), onclick: function () { S.teacher = t; save('teacher', t); render(); } },
           [t, h('small', { text: progsOf(t).map(function (p) { return p.title; }).join(' · ') })]);
@@ -385,6 +649,7 @@
     ]));
     if (!S.teacher) return root;
     loadWriter(S.teacher);
+    bandEl = h('div', { class: 'band hide', role: 'status' }); root.appendChild(bandEl);
     var cols = h('div', { class: 'cols' }), mainCol = h('div');
     mainCol.appendChild(h('section', { class: 'card' }, [
       h('h2', { text: '2. 참여 학생과 문구를 입력해 주세요' }),
@@ -529,32 +794,43 @@
     comps.forEach(function (c) { var st = c.state(); if (st.none || !st.res) return; s.students++; s.error += st.res.counts.error; s.warn += st.res.counts.warn; s.info += st.res.counts.info; if (st.idp.length) s.idErr++; if (st.empty) s.empty++; });
     return s;
   }
+  // 제출 상태 띠: 제출 뒤 고친 내용이 있으면 다시 제출하라고 알린다
+  function updateBand() {
+    if (!bandEl) return;
+    if (W && W.final && W.subAt) { bandEl.className = 'band ok'; bandEl.textContent = '제출 완료 · ' + fmtTime(W.subAt); }
+    else if (W && W.subAt) { bandEl.className = 'band warn'; bandEl.textContent = '제출 후 고친 내용이 있습니다 — 다시 제출해 주세요'; }
+    else { bandEl.className = 'band hide'; bandEl.textContent = ''; }
+  }
+  function setGo() {
+    var b = SY.goBtn; if (!b || !W) return;
+    b.disabled = SY.busy;
+    b.className = 'go' + (W.final && W.subAt ? ' done' : (W.subAt ? ' again' : ''));
+    b.textContent = SY.busy ? '제출하는 중…' : (W.final && W.subAt ? '제출 완료 ✓' : (W.subAt ? '다시 제출하기' : '제출하기'));
+  }
   function updateDock() {
+    updateBand(); setGo();
     if (!dockSum) return;
-    var s = writerSummary();
+    var s = writerSummary(), fix = s.error + s.idErr;
     dockSum.innerHTML = '';
     dockSum.appendChild(h('span', { class: 'badge gray', text: '학생 ' + s.students + '명' }));
-    dockSum.appendChild(h('span', { class: 'badge ' + (s.error ? 'error' : 'ok'), text: '오류 ' + s.error }));
-    dockSum.appendChild(h('span', { class: 'badge ' + (s.warn ? 'warn' : 'ok'), text: '주의 ' + s.warn }));
-    if (s.idErr) dockSum.appendChild(h('span', { class: 'badge error', text: '학번·이름 확인 ' + s.idErr }));
+    dockSum.appendChild(h('span', { class: 'badge ' + (fix ? 'error' : 'ok'), text: '고칠 곳 ' + fix }));
+    dockSum.appendChild(h('span', { class: 'badge ' + (s.warn ? 'warn' : 'ok'), text: '확인할 곳 ' + s.warn }));
   }
   function dock() {
     dockSum = h('div', { class: 'sum' });
-    savedLabel = h('span', { class: 'saved', text: '입력 내용은 이 컴퓨터에 자동으로 임시 저장됩니다.' });
-    var syncBits = null;
-    if (syncReady()) {
-      SY.el = h('span', { class: 'syncst', text: SY.msg || '실시간 전송 준비됨' });
-      if (SY.msgCls) SY.el.className = 'syncst ' + SY.msgCls;
-      var fin = h('input', { type: 'checkbox', checked: !!W.final });
-      fin.addEventListener('change', function () { W.final = fin.checked; saveWriterSoon(); scheduleSync(300); });
-      syncBits = [SY.el, h('button', { class: 'btn sm', text: '지금 전송', onclick: function () { SY.teacher = W.teacher; sendNow(true); } }), h('label', { class: 'fin' }, [fin, ' 작성을 마쳤습니다'])];
-    }
-    return h('div', { class: 'dock' }, [h('div', { class: 'wrap' }, [
-      dockSum, savedLabel].concat(syncBits || [], [h('span', { class: 'grow' }),
-      h('button', { class: 'btn', text: '엑셀로 저장(보관용)', onclick: saveOwnXlsx }),
-      h('button', { class: 'btn pri', text: '제출 파일 저장', onclick: saveSubmission }),
-    ]))]);
+    var ready = syncReady();
+    SY.el = h('span', { class: 'syncst ' + (ready ? (SY.msgCls || '') : ''), text: ready ? (SY.msg || '자동 저장 켜짐') : '입력한 내용은 이 컴퓨터에 자동으로 임시 저장됩니다.' });
+    savedLabel = ready ? null : SY.el;
+    SY.goBtn = h('button', { class: 'go', text: '제출하기', onclick: submitNow });
+    var d = h('div', { class: 'dock' }, [h('div', { class: 'wrap' }, [
+      dockSum, SY.el, h('span', { class: 'grow' }),
+      h('button', { class: 'btn', text: '엑셀로 받기(보관용)', onclick: saveOwnXlsx }),
+      SY.goBtn,
+    ])]);
+    setGo();
+    return d;
   }
+
 
   function buildSubmission() {
     return {
@@ -569,25 +845,24 @@
       }),
     };
   }
-  function saveSubmission() {
-    flushWriter(); refreshAll();
-    var s = writerSummary(), sub = buildSubmission();
-    sub.final = true;   // 파일로 저장해 보내는 제출본은 완성본
+  // 제출 전에 보여 줄 확인 목록(고칠 곳이 남아 있어도 제출은 할 수 있다)
+  function submitProblems() {
+    var s = writerSummary(), sub = buildSubmission(), problems = [];
     var emptyProg = sub.programs.filter(function (p) { return !p.none && !p.entries.length; });
-    var problems = [];
     if (emptyProg.length) problems.push('학생이 한 명도 없는 프로그램이 있습니다: ' + emptyProg.map(function (p) { return p.title; }).join(', ') + '. 기재할 학생이 없으면 "학생이 없습니다"에 표시해 주세요.');
     if (s.idErr) problems.push('학년·반·번호·이름을 확인해야 하는 학생이 ' + s.idErr + '명 있습니다.');
     if (s.empty) problems.push('문구가 비어 있는 학생이 ' + s.empty + '명 있습니다.');
     if (s.error) problems.push('고쳐야 할 오류가 ' + s.error + '건 남아 있습니다.');
-    if (s.warn) problems.push('확인이 필요한 주의가 ' + s.warn + '건 남아 있습니다. 문제가 없으면 "문제없음"을 눌러 두면 취합 담당자가 다시 묻지 않습니다.');
-    function go() {
-      download('국제화프로젝트_생기부제출_' + W.teacher + '_' + stamp(new Date()) + '.json', JSON.stringify(sub, null, 1), 'application/json');
-      toast('제출 파일을 저장했습니다. 내려받은 파일을 ' + CFG.owner + ' 선생님께 메신저로 보내 주세요.');
-    }
-    if (!problems.length) return go();
-    modal('저장하기 전에 확인해 주세요', [h('ul', null, problems.map(function (t) { return h('li', { text: t }); })), h('p', { class: 'muted', text: '그대로 저장해 보내도 취합 단계에서 같은 항목이 다시 표시됩니다.' })], function (close) {
-      return [h('button', { class: 'btn pri', text: '돌아가서 고치기', onclick: close }), h('button', { class: 'btn', text: '그대로 저장', onclick: function () { close(); go(); } })];
-    });
+    if (s.warn) problems.push('확인이 필요한 주의가 ' + s.warn + '건 남아 있습니다. 문제가 없으면 "문제없음"을 눌러 두면 담당자가 다시 묻지 않습니다.');
+    return { problems: problems, summary: s };
+  }
+  // 서버로 제출하지 못할 때의 대안: 제출 파일을 저장해 담당자에게 메신저로 보낸다
+  function fileSubmit() {
+    flushWriter();
+    var sub = buildSubmission();
+    sub.final = true;   // 파일로 저장해 보내는 제출본은 완성본
+    download('국제화프로젝트_생기부제출_' + W.teacher + '_' + stamp(new Date()) + '.json', JSON.stringify(sub, null, 1), 'application/json');
+    toast('제출 파일을 저장했습니다. 내려받은 파일을 ' + CFG.owner + ' 선생님께 메신저로 보내 주세요.');
   }
   function saveOwnXlsx() {
     flushWriter();
@@ -597,7 +872,7 @@
     rows.sort(function (a, b) { return (a.grade - b.grade) || (a.cls - b.cls) || (a.num - b.num); });
     var bytes = X.buildXlsx(TPL, { owner: W.teacher, period: CFG.period, count: rows.length + '명', note: '지도교사 보관용 사본' }, rows);
     download('국제화프로젝트_문구_' + W.teacher + '_보관용.xlsx', bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    toast('보관용 엑셀을 저장했습니다. 제출은 [제출 파일 저장]으로 해 주세요.');
+    toast('보관용 엑셀을 저장했습니다. 제출은 제출하기 버튼으로 해 주세요.');
   }
 
   // 엑셀에서 복사한 칸(탭 구분)을 읽는다
@@ -988,38 +1263,37 @@
   }
 
   // ------------------------------------------------------------ 안내문·보고서
+  function siteUrl() { return CFG0.siteUrl || ''; }
   function msgInvite() {
-    var due = fmtDue(), link = teacherLink();
+    var due = fmtDue();
     var lines = [
-      '[' + CFG.projectName + '] 생기부(' + CFG.area + ') 문구 작성 요청',
+      '[' + CFG.projectName + '] 생기부(' + CFG.area + ') 문구 작성 안내',
       '',
       '선생님, 안녕하세요. ' + CFG.dept + ' ' + CFG.owner + '입니다.',
-      '6~8월에 지도해 주신 「' + CFG.projectName + '」에 참여한 1·2학년 학생의 ' + CFG.area + ' 특기사항 문구를 부탁드립니다.',
+      '6~8월에 지도해 주신 프로젝트에 참여한 1·2학년 학생의 ' + CFG.area + ' 특기사항 문구를 아래 사이트에서 입력해 주세요.',
       '',
-      '■ 방법',
-      link ? '1. 아래 주소를 눌러 엽니다. (크롬·엣지·웨일에서 열리며 설치할 것이 없습니다.)\n   ' + link : '1. 첨부한 html 파일을 내려받아 더블클릭합니다. (크롬·엣지·웨일에서 열리며 인터넷 연결이 필요 없습니다.)',
-      '2. 선생님 성함을 누르고 학생과 문구를 입력합니다. 엑셀에서 복사해 붙여넣어도 됩니다.',
-      '3. 기재요령에 어긋나는 표현은 쓰는 동안 바로 표시되니, 표시가 사라질 때까지 고쳐 주세요.',
-      link ? '4. 입력한 내용은 암호화되어 저(' + CFG.owner + ')에게 자동으로 전송됩니다. 다 쓰신 뒤 아래쪽 "작성을 마쳤습니다"에 표시해 주세요. 파일을 따로 보내실 필요는 없습니다.' : '4. 아래쪽 [제출 파일 저장]을 눌러 만들어진 파일을 저(' + CFG.owner + ')에게 메신저로 보내 주세요.',
+      '■ 주소: ' + (siteUrl() || '(사이트 주소)'),
+      '① 위 주소를 엽니다. (크롬·엣지·웨일, 설치할 것 없음)',
+      '② 선생님 성함을 누르고 학생과 문구를 입력합니다. 엑셀에서 복사해 붙여넣어도 됩니다.',
+      '③ 다 쓰면 아래쪽 [제출하기]를 누릅니다.',
       '',
-      '■ 마감: ' + (due || '(날짜를 적어 주세요)'),
-      '■ 분량: 학생당 ' + Math.floor(CFG.recBytes / 3) + '자 안팎 (' + CFG.area + ' 특기사항은 학년 전체가 ' + Math.floor(CFG.limitBytes / 3) + '자입니다)',
-      '■ 형식: "' + E.head(CFG) + '에 참가하여 …함."',
-      '■ 쓸 수 없는 것: 기관·단체·언론사·기업·서비스·대학·강사 이름, 학교를 알 수 있는 말, \'대회\'·수상, 해외에서 한 활동, 일반화되지 않은 영문, 「」 『』 ～ 같은 기호 (도구가 표시해 줍니다)',
-      '■ 기준: 2026학년도 학교생활기록부 기재요령과 교무 유의사항 (도구의 [작성 기준] 탭에 쪽 번호와 함께 정리)',
-      '■ 대상 프로그램',
+      '· [제출 현황] 탭에서 누가 제출했는지 실시간으로 볼 수 있습니다. (학생 이름과 문구는 보이지 않습니다.)',
+      '· 쓰다가 닫아도 같은 컴퓨터, 같은 브라우저에서 다시 열면 이어서 쓸 수 있습니다.',
+      '· 제출한 뒤에 고치셨다면 [제출하기]를 한 번 더 눌러 주세요.',
+      '· 기재할 학생이 없는 프로그램은 "학생이 없습니다"에 표시하고 제출해 주세요.',
+      '',
+      '■ 마감: ' + (due || '○월 ○일'),
+      '■ 대상: ' + TEACHERS.map(function (t) { return t + '(' + progsOf(t).map(function (p) { return p.title; }).join(', ') + ')'; }).join(' / '),
+      '',
+      '감사합니다.',
     ];
-    TEACHERS.forEach(function (t) { lines.push('  - ' + t + ' 선생님: ' + progsOf(t).map(function (p) { return p.title; }).join(', ')); });
-    lines.push('', '기재할 학생이 없는 프로그램은 도구에서 "학생이 없습니다"에 표시' + (link ? '해 주세요.' : '한 뒤 저장해 보내 주세요.'),
-      '문구는 선생님께서 직접 관찰하신 내용으로 써 주세요. 학생이 써 온 글이나 인공지능이 만든 글을 그대로 넣는 것은 기재요령에서 금지하고 있습니다.',
-      '', '감사합니다.');
     return lines.join('\n');
   }
   function msgReminder(missing) {
     var due = fmtDue();
     return missing.map(function (t) {
-      return t + ' 선생님, ' + CFG.dept + ' ' + CFG.owner + '입니다. 「' + CFG.projectName + '」 ' + CFG.area + ' 문구(' + progsOf(t).map(function (p) { return p.title; }).join(', ') + ') ' + (teacherLink() ? '문구를' : '제출 파일을') + ' 아직 받지 못했습니다.' +
-        (due ? ' 마감은 ' + due + '입니다.' : '') + ' 기재할 학생이 없으면 도구에서 "학생이 없습니다"에 ' + (teacherLink() ? '표시해 주시면' : '표시한 뒤 저장해 보내 주시면') + ' 됩니다. 감사합니다.';
+      return t + ' 선생님, ' + CFG.dept + ' ' + CFG.owner + '입니다. 「' + CFG.projectName + '」 ' + CFG.area + ' 문구(' + progsOf(t).map(function (p) { return p.title; }).join(', ') + ')를 아직 받지 못했습니다.' +
+        (siteUrl() ? ' ' + siteUrl() + ' 에서 제출하기를 눌러 주세요.' : '') + (due ? ' 마감은 ' + due + '입니다.' : '') + ' 기재할 학생이 없으면 "학생이 없습니다"에 표시하고 제출해 주시면 됩니다. 감사합니다.';
     }).join('\n\n');
   }
   function msgFixRequests(act, xc) {
@@ -1035,7 +1309,7 @@
       });
       xc.sims.forEach(function (x) { if (x.a.teacher === t && x.b.teacher === t) items.push('  · ' + x.a.sid + ' ' + x.a.name + ' ↔ ' + x.b.sid + ' ' + x.b.name + ': 두 문구가 ' + Math.round(x.s * 100) + '% 같습니다. 학생마다 다른 점이 드러나게 고쳐 주세요.'); });
       if (!items.length) return;
-      out.push('▶ ' + t + ' 선생님\n' + CFG.dept + ' ' + CFG.owner + '입니다. 보내 주신 문구 가운데 기재요령 점검에서 아래 항목이 표시되었습니다. 도구에서 고친 뒤 [제출 파일 저장]으로 다시 보내 주시면 됩니다.\n' + items.join('\n'));
+      out.push('▶ ' + t + ' 선생님\n' + CFG.dept + ' ' + CFG.owner + '입니다. 보내 주신 문구 가운데 기재요령 점검에서 아래 항목이 표시되었습니다. 사이트에서 고친 뒤 [제출하기]를 다시 눌러 주시면 됩니다.\n' + items.join('\n'));
     });
     return out.length ? out.join('\n\n────────────\n\n') : '수정을 요청할 항목이 없습니다.';
   }
@@ -1090,7 +1364,7 @@
     function apply() { var ov = read(); if (!ov) return false; save('cfg', ov); CFG = mergeCfg(CFG0, ov); return true; }
     return h('section', { class: 'card' }, [
       h('h2', { text: '배포 전 설정 (담당자)' }),
-      h('p', { class: 'muted', text: '선생님들께 파일을 보내기 전에 마감일과 분량을 정한 뒤 [배포용 파일 저장]을 누르세요. 설정이 들어간 새 파일이 만들어지며, 그 파일을 메신저로 보내면 됩니다.' }),
+      h('p', { class: 'muted', text: '마감일과 분량은 사이트의 설정 파일(config.json)에서 정하는 것이 기본입니다. 사이트 대신 파일로 나눠 줘야 할 때만 [배포용 파일 저장]을 쓰세요. 선생님용 파일이 만들어집니다.' }),
       h('div', { class: 'form' }, [
         h('label', { text: '수합 담당자' }), fOwner,
         h('label', { text: '마감일' }), fDue,
@@ -1102,37 +1376,59 @@
       h('div', { class: 'tools' }, [
         h('button', { class: 'btn', text: '설정 적용', onclick: function () { if (apply()) { render(); toast('설정을 이 컴퓨터에 적용했습니다.'); } } }),
         h('button', { class: 'btn pri', text: '배포용 파일 저장', onclick: function () { if (apply()) { exportTool(); render(); } } }),
-        h('button', { class: 'btn', text: '선생님께 보낼 안내문', onclick: function () { if (apply()) { render(); showMessage('안내문', msgInvite(), '배포용 파일과 함께 메신저로 보내세요.'); } } }),
+        h('button', { class: 'btn', text: '선생님께 보낼 안내문', onclick: function () { if (apply()) { render(); showMessage('안내문', msgInvite(), '사이트 주소가 들어 있습니다. 메신저로 보내세요.'); } } }),
       ]),
     ]);
   }
   // 현재 설정을 심은 새 도구 파일을 만든다(원본의 스타일·스크립트를 그대로 옮김)
+  function exportCfg() {
+    var c = JSON.parse(JSON.stringify(CFG)); c.mode = 'teacher';
+    var sc = syncCfg(); if (sc && c.sync) { c.sync.url = sc.url; c.sync.code = sc.code || ''; }
+    return c;
+  }
   function exportTool() {
     var get = function (id) { return document.getElementById(id).textContent; };
     var js = function (s) { return s.replace(/</g, '\\u003c'); };
     var S1 = '<scr' + 'ipt', S2 = '</scr' + 'ipt>';
     var html = '<!DOCTYPE html>\n<html lang="ko">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>' + TITLE + '</title>\n<style id="css">' + get('css') + '</style>\n</head>\n<body>\n<div id="app">' + FALLBACK + '</div>\n' +
-      S1 + ' type="application/json" id="cfg">' + js(JSON.stringify(CFG)) + S2 + '\n' +
+      S1 + ' type="application/json" id="cfg">' + js(JSON.stringify(exportCfg())) + S2 + '\n' +
       S1 + ' type="application/json" id="tpl">' + get('tpl') + S2 + '\n' +
       S1 + ' id="engine">' + get('engine') + S2 + '\n' + S1 + ' id="xlsxout">' + get('xlsxout') + S2 + '\n' + S1 + ' id="sync">' + get('sync') + S2 + '\n' + S1 + ' id="appjs">' + get('appjs') + S2 + '\n</body>\n</html>\n';
     download('국제화프로젝트_생기부_입력도구' + (CFG.deadline ? '_마감' + CFG.deadline.slice(5).replace('-', '') : '') + '.html', html, 'text/html;charset=utf-8');
     toast('배포용 파일을 저장했습니다. 이 파일을 안내문과 함께 보내세요.');
   }
 
-  // ------------------------------------------------------------ 화면: 작성 기준
+  // ------------------------------------------------------------ 화면: 작성 방법
+  var ICONS = {
+    person: '<svg viewBox="0 0 120 84" aria-hidden="true"><rect x="8" y="14" width="104" height="56" rx="14" class="i-bg"/><circle cx="38" cy="42" r="12" class="i-a"/><path d="M18 64c2-10 10-14 20-14s18 4 20 14z" class="i-a"/><rect x="66" y="30" width="34" height="9" rx="4.5" class="i-b"/><rect x="66" y="46" width="24" height="9" rx="4.5" class="i-c"/><path d="M92 18l8 8-4 1 2 6-4 1-2-6-3 3z" class="i-d"/></svg>',
+    sheet: '<svg viewBox="0 0 120 84" aria-hidden="true"><rect x="10" y="10" width="100" height="64" rx="10" class="i-bg"/><rect x="18" y="18" width="84" height="12" rx="4" class="i-a"/><rect x="18" y="36" width="24" height="9" rx="3" class="i-b"/><rect x="46" y="36" width="56" height="9" rx="3" class="i-c"/><rect x="18" y="50" width="24" height="9" rx="3" class="i-b"/><rect x="46" y="50" width="42" height="9" rx="3" class="i-c"/><rect x="18" y="64" width="24" height="5" rx="2.5" class="i-b"/><path d="M96 56l12 6-12 6z" class="i-d"/></svg>',
+    send: '<svg viewBox="0 0 120 84" aria-hidden="true"><rect x="10" y="40" width="100" height="32" rx="16" class="i-a"/><text x="60" y="61" text-anchor="middle" class="i-t">제출하기</text><path d="M72 8l30 12-30 12 6-12z" class="i-d"/><path d="M78 20h-20" class="i-line"/></svg>',
+  };
   function viewGuide() {
     var root = h('div');
-    root.appendChild(h('section', { class: 'card' }, [
-      h('h2', { text: '이 도구로 하는 일' }),
-      h('div', { class: 'steps' }, [
-        h('div', { class: 'step' }, [h('b', null, [h('span', { class: 'n', text: '1' }), '지도교사가 작성']), '성함을 누르고 학생과 문구를 입력합니다. 기재요령에 어긋나는 표현이 쓰는 동안 표시됩니다.']),
-        h('div', { class: 'step' }, [h('b', null, [h('span', { class: 'n', text: '2' }), '제출 파일 전송']), '[제출 파일 저장]으로 만든 파일을 ' + CFG.owner + ' 선생님께 메신저로 보냅니다.']),
-        h('div', { class: 'step' }, [h('b', null, [h('span', { class: 'n', text: '3' }), '담당자가 취합']), '받은 파일을 한꺼번에 넣으면 제출 현황, 남은 오류, 겹치는 학생, 닮은 문구가 정리됩니다.']),
-        h('div', { class: 'step' }, [h('b', null, [h('span', { class: 'n', text: '4' }), '최종 엑셀']), '학생부 입력 양식 그대로 엑셀이 만들어집니다. ' + CFG.reviewer + '에게 전송합니다.']),
-      ]),
-      h('div', { class: 'note', text: (syncReady() ? '입력한 내용은 이 컴퓨터에 저장되고, 암호화되어 담당자에게만 전송됩니다(담당자의 개인 키로만 풀립니다).' : '입력한 내용은 이 컴퓨터 안에만 저장되며 인터넷으로 전송되지 않습니다.') + ' 이 도구는 문구를 대신 써 주지 않고, 선생님이 쓴 문구가 기준에 맞는지만 확인합니다.' }),
+    var steps = [
+      ['1', '성함 선택', '맨 위에서 선생님 성함을 누르면 담당 프로그램이 나타납니다.', 'person'],
+      ['2', '학생·문구 입력', '학년·반·번호·이름과 문구를 입력합니다. 엑셀에서 복사해 붙여넣어도 됩니다.', 'sheet'],
+      ['3', '제출하기', '다 쓰면 아래쪽 제출하기 버튼을 누릅니다. 제출 현황 탭에 바로 나타납니다.', 'send'],
+    ];
+    root.appendChild(h('section', { class: 'card flow' }, [
+      h('h2', { text: '세 단계로 끝납니다' }),
+      h('div', { class: 'flow3' }, steps.map(function (s) {
+        var ic = h('div', { class: 'ico' }); ic.innerHTML = ICONS[s[3]];   // 고정된 그림 문자열만 넣는다
+        return h('div', { class: 'fstep' }, [ic, h('div', { class: 'ft' }, [h('span', { class: 'n', text: s[0] }), h('b', { text: s[1] })]), h('p', { text: s[2] })]);
+      })),
     ]));
-    var rules = h('section', { class: 'card' }, [h('h2', { text: '작성 기준' }), h('p', { class: 'muted', text: '2026학년도 학교생활기록부 기재요령(고등학교)의 책자 쪽 번호와 교무 유의사항, 학생부 입력 양식의 유의 사항을 근거로 했습니다.' })]);
+    var faq = [
+      ['쓰던 내용을 이어서 쓸 수 있나요?', '입력한 내용은 이 컴퓨터의 브라우저에 자동으로 임시 저장됩니다. 같은 컴퓨터, 같은 브라우저(크롬·엣지·웨일)에서 이 주소를 다시 열면 이어서 쓸 수 있습니다. 다른 컴퓨터나 다른 브라우저에서는 이어지지 않습니다.'],
+      ['제출한 뒤에 고치면 어떻게 되나요?', '내용을 고치면 상태가 작성 중으로 돌아가고 "제출 후 고친 내용이 있습니다" 표시가 나옵니다. 고친 뒤 제출하기를 한 번 더 눌러 주세요. 담당자는 가장 최근 제출본을 씁니다.'],
+      ['학생 정보는 안전한가요?', '학생 이름과 문구는 선생님 브라우저에서 암호화된 뒤 전송되며, 담당자의 개인 키로만 열 수 있습니다. 제출 현황 탭에는 학생 수와 점검 건수만 나타나고 이름과 문구는 나타나지 않습니다.'],
+      ['엑셀로 받기는 무엇인가요?', '선생님이 보관하시도록 입력한 내용을 엑셀 파일로 내려받는 기능입니다. 제출은 제출하기 버튼으로 하며, 엑셀 파일을 따로 보내실 필요는 없습니다.'],
+      ['제출하기가 안 될 때는요?', '인터넷 연결을 확인하고 다시 눌러 주세요. 계속 안 되면 오류 창의 제출 파일 저장으로 파일을 저장해 ' + CFG.owner + ' 선생님께 메신저로 보내 주세요.'],
+    ];
+    root.appendChild(h('section', { class: 'card' }, [h('h2', { text: '묻고 답하기' })].concat(faq.map(function (q) {
+      return h('details', { class: 'faq' }, [h('summary', { text: q[0] }), h('p', { text: q[1] })]);
+    }))));
+    var rules = h('section', { class: 'card' }, [h('h2', { text: '작성 기준' }), h('p', { class: 'muted', text: '2026학년도 학교생활기록부 기재요령(고등학교)의 책자 쪽 번호와 교무 유의사항, 학생부 입력 양식의 유의 사항을 근거로 했습니다. 이 도구는 문구를 대신 써 주지 않고, 선생님이 쓴 문구가 기준에 맞는지만 확인합니다.' })]);
     E.RULE_GUIDE.forEach(function (r) { rules.appendChild(h('div', { class: 'rule ' + r.lv }, [h('b', { text: r.title }), r.text, h('div', { class: 'basis', text: '근거 · ' + r.basis })])); });
     root.appendChild(rules);
     var ex = [
@@ -1146,6 +1442,7 @@
     }))));
     return root;
   }
+
 
   // 창 아무 곳에나 파일을 떨어뜨려도 페이지가 바뀌지 않게 한다
   window.addEventListener('dragover', function (e) { e.preventDefault(); });

@@ -56,7 +56,23 @@
     return o;
   }
 
-  var api = { seal: seal, open: open, packLink: packLink, unpackLink: unpackLink };
+  // 학생별 참고 예시: 사이트에 심어 둔 암호문(examples.enc.json)을 주소의 #k= 키로 푼다. AES-GCM-256, 키는 base64url 32바이트.
+  function fromB64url(str) {
+    var b = String(str).replace(/-/g, '+').replace(/_/g, '/');
+    while (b.length % 4) b += '=';
+    return fromB64(b);
+  }
+  async function openEx(enc, keyB64url) {
+    var c = subtle(), S = c.subtle;
+    if (!enc || enc.v !== 1 || typeof enc.iv !== 'string' || typeof enc.ct !== 'string') throw new Error('예시 묶음 형식이 아닙니다');
+    var raw = fromB64url(keyB64url);
+    if (raw.length !== 32) throw new Error('예시 열람 키 형식이 아닙니다');
+    var aes = await S.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
+    var pt = await S.decrypt({ name: 'AES-GCM', iv: fromB64(enc.iv) }, aes, fromB64(enc.ct));
+    return JSON.parse(new TextDecoder('utf-8').decode(pt));
+  }
+
+  var api = { seal: seal, open: open, openEx: openEx, packLink: packLink, unpackLink: unpackLink };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Sync = api;
 })(typeof window !== 'undefined' ? window : this);

@@ -3,3 +3,8 @@ node_modules/
 *개인키*
 *private*
 *.key.json
+examples.json
+students.json
+*공유 금지*
+*.key
+examples_key*

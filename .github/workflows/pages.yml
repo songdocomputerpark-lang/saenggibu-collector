@@ -24,6 +24,7 @@ jobs:
           node-version: 24
       - run: node test_engine.js config.json
       - run: node test_sync.js
+      - run: node test_examples.js
       - run: node test_gs.js
       - run: node build.js src config.json tpl/template.json dist/index.html teacher
       - uses: actions/upload-pages-artifact@v3

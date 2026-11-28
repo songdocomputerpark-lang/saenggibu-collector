@@ -18,9 +18,17 @@ for (const [k, v] of Object.entries(parts)) {
 const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
 cfg.mode = mode;
 const tpl = JSON.parse(fs.readFileSync(tplPath, 'utf8'));
+// 학생별 참고 예시(암호문): build.js 옆의 examples.enc.json (환경변수 EX_ENC 로 다른 파일을 가리킬 수 있다). 없으면 심지 않는다.
+const exPath = process.env.EX_ENC || path.join(__dirname, 'examples.enc.json');
+let exTag = '';
+if (fs.existsSync(exPath)) {
+  const enc = JSON.parse(fs.readFileSync(exPath, 'utf8'));
+  if (!enc || enc.v !== 1 || typeof enc.iv !== 'string' || typeof enc.ct !== 'string') throw new Error('examples.enc.json 형식이 맞지 않습니다');
+  exTag = '<script type="application/json" id="ex">' + esc(JSON.stringify(enc)) + '</script>\n';
+}
 const html = '<!DOCTYPE html>\n<html lang="ko">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>국제화 교육 프로젝트 생기부 문구 수합 도구</title>\n<style id="css">' + parts.css + '</style>\n</head>\n<body>\n<div id="app"><p style="padding:24px;font:15px sans-serif">화면이 나타나지 않으면 이 파일을 크롬, 엣지, 웨일 브라우저에서 열어 주세요.</p></div>\n' +
   '<script type="application/json" id="cfg">' + esc(JSON.stringify(cfg)) + '</script>\n' +
-  '<script type="application/json" id="tpl">' + esc(JSON.stringify(tpl)) + '</script>\n' +
+  '<script type="application/json" id="tpl">' + esc(JSON.stringify(tpl)) + '</script>\n' + exTag +
   '<script id="engine">' + parts.engine + '</script>\n<script id="xlsxout">' + parts.xlsxout + '</script>\n<script id="sync">' + parts.sync + '</script>\n<script id="appjs">' + parts.appjs + '</script>\n</body>\n</html>\n';
 for (const o of outs) { fs.mkdirSync(path.dirname(o), { recursive: true }); fs.writeFileSync(o, html, 'utf8'); }
-console.log('built [' + mode + '] ' + Buffer.byteLength(html, 'utf8') + ' bytes → ' + outs.length + ' file(s)');
+console.log('built [' + mode + ']' + (exTag ? ' +예시' : '') + ' ' + Buffer.byteLength(html, 'utf8') + ' bytes → ' + outs.length + ' file(s)');

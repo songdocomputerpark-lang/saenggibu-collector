@@ -28,6 +28,16 @@
 - 도구가 하는 네트워크 호출은 `sync.url`로 보내는 요청 하나뿐입니다. 제출 현황에는 학생 이름·문구가 들어 있지 않습니다.
 - 입력 중인 내용과 불러온 개인 키는 그 브라우저에만 저장됩니다. 여럿이 쓰는 컴퓨터에서는 작업을 마친 뒤 도구의 지우기 단추(내 입력 지우기, 개인 키 지우기)로 지워 주세요.
 
+## 학생별 참고 예시
+
+쓰기 막막한 선생님께 학생별 참고 예시를 보여 줍니다(서울대 학종 안내서의 평가 관점을 바탕으로 정리한 구조). 학생 이름이 들어 있으므로 **암호화한 묶음(`examples.enc.json`)만** 저장소에 올리고, 열쇠는 안내 메시지의 링크(`…/#k=열쇠`)로만 전달합니다. 링크로 열면 열쇠가 그 브라우저에 저장되고 주소창에서는 지워집니다. 예시는 읽기 전용이며 복사 단추가 없고, 입력한 문구가 그 학생 예시와 매우 비슷하면 경고가 표시됩니다.
+
+갱신 순서:
+
+1. 로컬의 `examples.json`을 고칩니다(저장소에 올리지 않음).
+2. `node encrypt_examples.js examples.json <열쇠 파일> examples.enc.json` (열쇠 파일이 없으면 새로 만들고, 있으면 같은 열쇠를 씁니다).
+3. `examples.enc.json`만 커밋·push합니다. `examples.json`, `students.json`, `*공유 금지*`, `*.key`는 `.gitignore`로 막혀 있습니다.
+
 ## 고치는 법
 
 `config.json`(프로그램, 지도교사, 마감, 분량 등)이나 `src/` 아래 파일을 고쳐 `main`에 올리면 GitHub Actions가 자동으로 시험하고, 도구를 빌드해 GitHub Pages로 배포합니다(`.github/workflows/pages.yml`). 저장소 설정의 `Pages > Source`는 `GitHub Actions`로 두어야 합니다.
@@ -41,7 +51,9 @@
 | `src/app.js`, `src/app.css` | 화면(`teacher`/`admin` 모드로 갈림) |
 | `tpl/template.json` | 엑셀 양식 틀 |
 | `apps_script/Code.gs` | 구글 Apps Script 웹 앱(암호문 저장·조회) |
-| `test_engine.js`, `test_sync.js`, `test_gs.js` | 점검 엔진·암호화·서버 코드 시험 |
+| `encrypt_examples.js` | 학생별 참고 예시(`examples.json`)를 암호화해 `examples.enc.json`으로 만드는 도구 |
+| `examples.enc.json` | 암호화된 학생별 참고 예시(있으면 빌드 때 사이트에 심어짐). 평문·키는 저장소에 없음 |
+| `test_engine.js`, `test_sync.js`, `test_examples.js`, `test_gs.js` | 점검 엔진·암호화·예시 암호화·서버 코드 시험 |
 
 ## 로컬 빌드
 
@@ -50,6 +62,7 @@ Node.js 20 이상이 필요합니다.
 ```
 node test_engine.js config.json
 node test_sync.js
+node test_examples.js
 node test_gs.js
 node build.js src config.json tpl/template.json dist/index.html teacher   # 공개 사이트용
 node build.js src config.json tpl/template.json dist/admin.html admin      # 담당자용(올리지 말 것)

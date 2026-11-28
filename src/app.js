@@ -16,6 +16,15 @@
   function load(k, d) { try { var v = localStorage.getItem(LS + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
   function save(k, v) { try { localStorage.setItem(LS + k, JSON.stringify(v)); return true; } catch (e) { return false; } }
   function drop(k) { try { localStorage.removeItem(LS + k); } catch (e) { /* 저장소를 쓸 수 없으면 지울 것도 없다 */ } }
+  // 안내 메시지 링크의 #k=<키>: 학생별 참고 예시를 여는 열쇠. 저장해 두고 주소창에서는 바로 지운다.
+  try {
+    var kHit = /(?:^#|&)k=([A-Za-z0-9_-]+)/.exec(location.hash);
+    if (kHit) {
+      save('exkey', kHit[1]);
+      var rest = location.hash.slice(1).split('&').filter(function (x) { return x.indexOf('k=') !== 0; }).join('&');
+      history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : ''));
+    }
+  } catch (e) { /* 주소를 바꿀 수 없는 환경이면 그대로 둔다 */ }
   function mergeCfg(base, ov) {
     var c = JSON.parse(JSON.stringify(base));
     if (ov && ov._for === base.version) OVERRIDABLE.forEach(function (k) { if (ov[k] != null) c[k] = ov[k]; });
@@ -612,7 +621,7 @@
   }
   function render() {
     flushWriter(); stopPoll(); stopStatus();
-    comps = []; savedLabel = null; dockSum = null; bandEl = null; SY.el = null; SY.cEl = null; SY.goBtn = null; ST.view = null;
+    comps = []; PROG = {}; exHost = null; savedLabel = null; dockSum = null; bandEl = null; SY.el = null; SY.cEl = null; SY.goBtn = null; ST.view = null;
     app.innerHTML = '';
     var due = fmtDue();
     app.appendChild(h('header', { class: 'top' }, [h('div', { class: 'wrap hero' }, [
@@ -634,6 +643,109 @@
     updateBand();
     if (S.tab === 'status' && statusReady() && document.visibilityState !== 'hidden') statusOnce();
     if (S.tab === 'collect' && pollable()) schedulePoll(Math.max(300, pollMs() - (Date.now() - SY.lastPoll)));
+  }
+
+  // ------------------------------------------------------------ 학생별 참고 예시(암호화된 묶음 · 주소의 #k= 키로 연다)
+  // 예시 묶음은 사이트에 암호문으로만 들어 있다. 입력 문구를 대신 써 주지 않으며, 복사 단추도 없다.
+  var EXENC = null;
+  try { var exEl = document.getElementById('ex'); if (exEl) EXENC = JSON.parse(exEl.textContent); } catch (e) { EXENC = null; }
+  var EX = { key: null, state: 'none', data: null };   // state: none(키 없음) · wait · bad · ok
+  var exHost = null, exOpen = true, PROG = {};
+  function exLoad() {
+    if (!EXENC) return;
+    var k = load('exkey', '');
+    if (!k) { EX = { key: null, state: 'none', data: null }; return; }
+    if (EX.key === k) return;
+    EX = { key: k, state: 'wait', data: null };
+    Promise.resolve().then(function () { return window.Sync.openEx(EXENC, k); }).then(function (d) {
+      if (EX.key !== k) return;
+      if (!d || !Array.isArray(d.items)) throw new Error('bad');
+      EX.data = d; EX.state = 'ok';
+    }).catch(function () { if (EX.key === k) EX.state = 'bad'; }).then(function () { if (EX.key === k) { paintEx(); refreshAllSoon(); } });
+  }
+  function exItemsFor(pid, name) {
+    if (EX.state !== 'ok') return [];
+    return EX.data.items.filter(function (it) { return it.pid === pid && (it.student === '' || it.student === name) && (!it.teacher || it.teacher === S.teacher); });
+  }
+  function exWhere(it) { return [it.grade ? it.grade + '학년' : '', it.cls ? it.cls + '반' : '', it.num ? it.num + '번' : ''].filter(Boolean).join(' '); }
+  function exBasisBox(b) {
+    var kids = [];
+    if (b.flow && b.flow.length) kids.push(h('div', { class: 'exflow' }, b.flow.map(function (f, i) { return h('span', null, [(i ? '→ ' : '') + f]); })));
+    if (b.why) kids.push(h('p', { text: b.why }));
+    var from = [b.src, b.page].filter(Boolean).join(' · ');
+    if (from) kids.push(h('p', { class: 'muted', text: '출처: ' + from }));
+    if (b.fit && b.fit.length) kids.push(h('p', { class: 'muted', text: '잘 맞는 활동: ' + b.fit.join(', ') }));
+    kids.push(h('p', { class: 'exfoot', text: '구조는 안내서의 평가 관점을 바탕으로 정리한 것이며 서울대가 제시한 문장 형식은 아닙니다.' }));
+    return h('div', { class: 'exbox' }, kids);
+  }
+  function exAdd(it) {
+    var pr = PROG[it.pid]; if (!pr) return;
+    pr.reveal();
+    var c = pr.find(it);
+    if (c) { toast('이미 입력칸이 있어 그 줄로 이동했습니다.'); }
+    else { pr.add({ grade: it.grade || '', cls: it.cls || '', num: it.num || '', name: it.student }); saveWriterSoon(); refreshAllSoon(); c = pr.last(); toast(it.student + ' 입력칸을 추가했습니다.'); }
+    if (c) {
+      c.el.scrollIntoView({ block: 'center' });
+      c.el.classList.add('flash'); setTimeout(function () { c.el.classList.remove('flash'); }, 1600);
+      try { c.el.querySelector('textarea').focus({ preventScroll: true }); } catch (e) { /* 포커스를 못 줘도 이동은 된다 */ }
+    }
+  }
+  function exCard(it, basisById) {
+    var chk = E.check(it.text || '', { cfg: CFG, selfName: it.student || '', otherNames: [], teacherNames: TEACHERS, acks: {} });
+    var c = chk.counts, common = !it.student;
+    var detail = h('div', { class: 'exdetail hide' }), openId = null;
+    var chips = h('div', { class: 'exchips' }, [h('span', { class: 'muted', text: '근거' })].concat((it.basis || []).map(function (id) {
+      var b = basisById[id];
+      if (!b) return h('span', { class: 'exchip off', text: id });
+      var btn = h('button', { class: 'exchip', type: 'button', 'aria-expanded': 'false', text: b.title || id, onclick: function () {
+        var on = openId !== id;
+        Array.prototype.forEach.call(chips.querySelectorAll('.exchip'), function (x) { x.classList.remove('on'); x.setAttribute('aria-expanded', 'false'); });
+        detail.innerHTML = '';
+        if (on) { openId = id; detail.appendChild(exBasisBox(b)); detail.className = 'exdetail'; btn.classList.add('on'); btn.setAttribute('aria-expanded', 'true'); }
+        else { openId = null; detail.className = 'exdetail hide'; }
+      } });
+      return btn;
+    })));
+    var kids = [
+      h('div', { class: 'exhead' }, [h('b', { text: common ? '프로그램 공통 예시(학생 이름이 자료에 없음)' : it.student }), exWhere(it) ? h('span', { class: 'tag', text: exWhere(it) }) : null, it.posterTitle ? h('span', { class: 'muted', text: '포스터 「' + it.posterTitle + '」' }) : null]),
+      h('div', { class: 'extext', text: it.text || '' }),
+      h('div', { class: 'exmeta' }, [h('span', { class: 'cnt', text: chk.chars + '자 · ' + chk.bytes + ' byte' }),
+        h('span', { class: 'badge ' + (c.error ? 'error' : (c.warn ? 'warn' : 'ok')), text: c.error ? '엔진 점검 오류 ' + c.error : (c.warn ? '엔진 점검 주의 ' + c.warn : '엔진 점검 통과') })]),
+    ];
+    if ((it.basis || []).length) { kids.push(chips); kids.push(detail); }
+    if ((it.facts || []).length) kids.push(h('details', { class: 'hint' }, [h('summary', { text: '포스터에서 확인한 내용 ' + it.facts.length + '건' }), h('ul', null, it.facts.map(function (f) { return h('li', { text: f }); }))]));
+    if (it.note) kids.push(h('div', { class: 'muted exnote', text: it.note }));
+    if ((it.src || []).length) kids.push(h('div', { class: 'muted exsrc', text: '자료 파일: ' + it.src.join(', ') }));
+    if (!common) kids.push(h('div', { class: 'tools' }, [h('button', { class: 'btn sm pri', type: 'button', text: '이 학생 입력칸 추가', onclick: function () { exAdd(it); } })]));
+    return h('div', { class: 'excard' }, kids);
+  }
+  function paintEx(sync) {
+    if (!exHost || (!sync && !exHost.isConnected)) return;
+    exHost.innerHTML = '';
+    if (!EXENC) return;
+    if (EX.state === 'none') { exHost.appendChild(h('div', { class: 'exmini', text: '학생별 참고 예시는 안내 메시지의 링크로 열면 볼 수 있습니다.' })); return; }
+    if (EX.state === 'wait') { exHost.appendChild(h('div', { class: 'exmini', text: '학생별 참고 예시를 여는 중입니다…' })); return; }
+    if (EX.state === 'bad') { exHost.appendChild(h('div', { class: 'exmini bad', text: '예시를 열 수 없습니다. 안내 메시지의 링크로 다시 열어 주세요.' })); return; }
+    var progs = progsOf(S.teacher), basisById = {};
+    (EX.data.basis || []).forEach(function (b) { basisById[b.id] = b; });
+    var mine = EX.data.items.filter(function (it) { return (!it.teacher || it.teacher === S.teacher) && progs.some(function (p) { return p.id === it.pid; }); });
+    var body = h('div', { class: 'exbody' });
+    if (!mine.length) body.appendChild(h('p', { class: 'muted', text: '이 선생님께 해당하는 학생별 예시가 없습니다.' }));
+    progs.forEach(function (p) {
+      var its = mine.filter(function (it) { return it.pid === p.id; });
+      if (!its.length) return;
+      body.appendChild(h('h4', { text: p.title + ' · ' + its.length + (its.every(function (x) { return !x.student; }) ? '건' : '명') }));
+      its.forEach(function (it) { body.appendChild(exCard(it, basisById)); });
+    });
+    body.className = 'exbody' + (exOpen ? '' : ' hide');
+    var tg = h('button', { class: 'btn sm', type: 'button', 'aria-expanded': exOpen ? 'true' : 'false', text: exOpen ? '접기' : '펼치기', onclick: function () {
+      exOpen = !exOpen; body.className = 'exbody' + (exOpen ? '' : ' hide'); tg.textContent = exOpen ? '접기' : '펼치기'; tg.setAttribute('aria-expanded', exOpen ? 'true' : 'false');
+    } });
+    exHost.appendChild(h('section', { class: 'card expanel' }, [
+      h('div', { class: 'exhd' }, [h('h2', { text: '학생별 참고 예시 · 서울대 학종 안내서 평가 관점 기반' }), tg]),
+      h('div', { class: 'exwarn', role: 'note', text: '참고용 예시입니다. 기재요령 19쪽에 따라 인공지능이 만든 글은 그대로 입력할 수 없습니다. 선생님이 직접 관찰한 내용으로 고쳐 써 주세요.' }),
+      body,
+    ]));
   }
 
   // ------------------------------------------------------------ 화면: 작성
@@ -659,6 +771,7 @@
         if (confirm('제출 파일을 이미 보냈거나 더 쓰지 않을 때만 지우세요. 이 컴퓨터에 저장된 ' + S.teacher + ' 선생님의 입력을 지울까요?')) { clearTimeout(saveTimer); saveTimer = null; drop('w:' + S.teacher); W = null; render(); }
       } })]),
     ]));
+    exLoad(); exHost = h('div', { class: 'exhost' }); mainCol.appendChild(exHost); paintEx(true);
     progsOf(S.teacher).forEach(function (p) { mainCol.appendChild(programCard(p)); });
     cols.appendChild(mainCol);
     cols.appendChild(h('aside', null, [sideGuide()]));
@@ -704,6 +817,14 @@
       pd.entries.push(en); mount(en, focus);
     }
     pd.entries.forEach(function (en) { mount(en, false); });
+    PROG[p.id] = {
+      find: function (it) {
+        return my.filter(function (c) { return c.en.name === it.student && (!(it.grade && it.cls && it.num && c.en.grade && c.en.cls && c.en.num) || sidOf(c.en) === sidOf(it)); })[0] || null;
+      },
+      add: function (data) { add(data, true); },
+      last: function () { return my[my.length - 1] || null; },
+      reveal: function () { if (pd.none) { pd.none = false; none.checked = false; body.style.display = ''; } },
+    };
     tools.appendChild(h('button', { class: 'btn pri', text: '+ 학생 추가', onclick: function () { add(null, true); saveWriterSoon(); refreshAllSoon(); } }));
     tools.appendChild(h('button', { class: 'btn', text: '엑셀에서 붙여넣기', onclick: function () { pasteDialog(function (rows) { rows.forEach(function (r) { add(r, false); }); saveWriterSoon(); refreshAllSoon(); toast(rows.length + '명을 추가했습니다.'); }); } }));
     tools.appendChild(h('button', { class: 'btn', text: '기계적 오류 한꺼번에 고치기', title: '기호, 날짜 형식, 띄어쓰기, 마침표처럼 뜻이 바뀌지 않는 것만 고칩니다.', onclick: function () {
@@ -730,7 +851,7 @@
     ta.value = en.text || '';
     var bd = h('div', { class: 'bd', 'aria-hidden': 'true' });
     var bar = h('i'), rec = h('b', { title: '권장 분량' }), cnt = h('span', { class: 'cnt' });
-    var finds = h('ul', { class: 'finds' }), okBox = h('div');
+    var finds = h('ul', { class: 'finds' }), okBox = h('div'), simwarn = h('div', { class: 'simwarn hide', role: 'alert' });
     var idwarn = h('span', { class: 'idwarn' }), badge = h('span', { class: 'badge gray' }), no = h('span', { class: 'no' });
     var gradeSel = h('select', { 'aria-label': '학년' }, [h('option', { value: '', text: '학년' })].concat([1, 2, 3].map(function (g) { return h('option', { value: String(g), text: g + '학년' }); })));
     gradeSel.value = en.grade ? String(en.grade) : '';
@@ -769,16 +890,23 @@
       okBox.innerHTML = '';
       if (!c.error && !c.warn && !idp.length) okBox.appendChild(h('span', { class: 'allok', text: '기재요령 점검을 통과했습니다.' + (c.info ? ' (참고 ' + c.info + '건)' : '') }));
       el.className = 'entry' + ((c.error || idp.length) ? ' has-error' : (!c.warn ? ' ok' : ''));
+      // 그 학생의 참고 예시와 너무 비슷하면 경고(오류 아님, 제출 가능)
+      var near = false;
+      if (EX.state === 'ok' && !headOnly(text)) {
+        exItemsFor(p.id, en.name).forEach(function (it) { if (!near && E.similarity(effText(text), it.text || '', CFG) >= CFG.simThreshold) near = true; });
+      }
+      simwarn.textContent = near ? '예시 문구와 매우 비슷합니다. 직접 관찰한 내용으로 고쳐 주세요(기재요령 19쪽).' : '';
+      simwarn.className = 'simwarn' + (near ? '' : ' hide');
     }
     var el = h('div', { class: 'entry' }, [
       h('div', { class: 'idrow' }, [no, gradeSel, clsIn, h('span', { class: 'unit', text: '반' }), numIn, h('span', { class: 'unit', text: '번' }), nameIn, idwarn, badge,
         h('button', { class: 'btn sm ghost danger', text: '삭제', onclick: function () { if (!effText(en.text).trim() || confirm((en.name || '이 학생') + ' 문구를 삭제할까요?')) onRemove(); } })]),
       h('div', { class: 'ta-wrap' }, [bd, ta]),
       h('div', { class: 'meter' }, [h('div', { class: 'bar' }, [bar, rec]), cnt]),
-      finds, okBox,
+      finds, okBox, simwarn,
     ]);
     return {
-      el: el, grow: grow, refresh: refresh, focus: function () { (en.grade ? ta : gradeSel).focus(); },
+      el: el, en: en, grow: grow, refresh: refresh, focus: function () { (en.grade ? ta : gradeSel).focus(); },
       setNo: function (n) { no.textContent = n + '.'; },
       autoFix: function () { if (headOnly(en.text) || !String(en.text || '').trim()) return 0; var r = E.autoFixAll(en.text, { cfg: CFG, selfName: en.name, otherNames: allNames(), teacherNames: TEACHERS, acks: en.acks || {} }); if (r.text !== en.text) setText(r.text); return r.applied; },
       state: function () { return { res: res, idp: idp, none: pd.none, empty: !effText(en.text).trim() }; },

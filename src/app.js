@@ -653,7 +653,7 @@
   var exHost = null, exOpen = true, PROG = {};
   function exLoad() {
     if (!EXENC) return;
-    var k = load('exkey', '');
+    var k = CFG0.exKey || load('exkey', '');   // 공개 묶음은 설정의 열쇠로 바로 열린다
     if (!k) { EX = { key: null, state: 'none', data: null }; return; }
     if (EX.key === k) return;
     EX = { key: k, state: 'wait', data: null };
@@ -665,8 +665,10 @@
   }
   function exItemsFor(pid, name) {
     if (EX.state !== 'ok') return [];
-    return EX.data.items.filter(function (it) { return it.pid === pid && (it.student === '' || it.student === name) && (!it.teacher || it.teacher === S.teacher); });
+    return EX.data.items.filter(function (it) { return it.pid === pid && (it.student === '' || it.student === name || (it.student.indexOf('○') >= 0 && it.student === maskName(name))) && (!it.teacher || it.teacher === S.teacher); });
   }
+  // 공개 예시의 가린 이름('강○완')과 같은 규칙
+  function maskName(n) { var a = Array.from(String(n || '').trim()); if (a.length < 2) return a.join(''); if (a.length === 2) return a[0] + '○'; return a[0] + new Array(a.length - 1).join('○') + a[a.length - 1]; }
   function exWhere(it) { return [it.grade ? it.grade + '학년' : '', it.cls ? it.cls + '반' : '', it.num ? it.num + '번' : ''].filter(Boolean).join(' '); }
   function exBasisBox(b) {
     var kids = [];
@@ -683,7 +685,7 @@
     pr.reveal();
     var c = pr.find(it);
     if (c) { toast('이미 입력칸이 있어 그 줄로 이동했습니다.'); }
-    else { pr.add({ grade: it.grade || '', cls: it.cls || '', num: it.num || '', name: it.student }); saveWriterSoon(); refreshAllSoon(); c = pr.last(); toast(it.student + ' 입력칸을 추가했습니다.'); }
+    else { var hid = it.student.indexOf('○') >= 0; pr.add({ grade: it.grade || '', cls: it.cls || '', num: it.num || '', name: hid ? '' : it.student }); saveWriterSoon(); refreshAllSoon(); c = pr.last(); toast(it.student + ' 입력칸을 추가했습니다.' + (hid ? ' 이름은 직접 입력해 주세요.' : '')); }
     if (c) {
       c.el.scrollIntoView({ block: 'center' });
       c.el.classList.add('flash'); setTimeout(function () { c.el.classList.remove('flash'); }, 1600);

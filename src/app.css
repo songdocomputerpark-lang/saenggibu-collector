@@ -365,3 +365,16 @@ pre.msg { white-space: pre-wrap; background: var(--soft); border: 1px solid var(
 .entry.flash { box-shadow: 0 0 0 3px var(--brand); transition: box-shadow .3s; }
 @media (max-width: 760px) { .exhd { align-items: flex-start; } .excard { padding: 11px 12px; } }
 .exnote { font-size: 12.5px; margin-top: 6px; }
+
+.tc-act { margin-top: 8px; }
+.tc-act .btn[hidden] { display: none; }
+.txstate { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--sub); margin: 6px 0 4px; }
+.txprog { margin-top: 14px; }
+.txprog h4 { font-size: 15px; margin-bottom: 4px; }
+.txent { margin-top: 10px; }
+.txhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.txhead .cnt { color: var(--sub); font-size: 12.5px; }
+.txview { margin: 6px 0 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.txview p { margin: 0; }
+.txvrow { display: flex; gap: 8px; flex: 1 1 260px; }
+.txvin { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-size: 13px; background: var(--card); color: var(--ink); }

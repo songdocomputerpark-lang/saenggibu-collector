@@ -136,6 +136,24 @@ ok('관리 암호를 비우면 list 막힘', post({ op: 'list', room: '2026-2', 
 ctx.ADMIN_CODE = 'adm';
 ok('status 는 관리 암호 없이', status().ok === true);
 
+// texts: 관리 암호 없이, 학생 이름은 가려서
+post({ op: 'put', room: '2026-2', who: 9, at: 't9', code: '', sub: { teacher: '교사라', programs: [{ id: 'p04', title: '수학', entries: [{ grade: 1, cls: 1, num: 3, name: '홍길동', text: '홍길동 학생은 성실함.' }, { grade: 1, cls: 1, num: 4, name: '이솔', text: '탐구함.' }] }, { id: 'p05', title: '동아리', none: true, entries: [] }] }, meta: { f: 1 } });
+const T = post({ op: 'texts', room: '2026-2', code: '' });
+const t9 = T.ok && T.rows.filter((r) => r.who === 9)[0];
+ok('texts: 관리 암호 없이 응답', T.ok === true && Array.isArray(T.rows));
+ok('texts: 이름 가림', t9 && t9.programs[0].entries[0].name === '홍○동' && t9.programs[0].entries[1].name === '이○');
+ok('texts: 문구 속 이름도 가림', t9 && t9.programs[0].entries[0].text === '홍○동 학생은 성실함.' && t9.programs[0].entries[0].bytes === 30);
+ok('texts: 제출 상태·학생 없음', t9 && t9.f === 1 && t9.programs[1].none === true && t9.programs[1].entries.length === 0);
+ok('texts: 응답 어디에도 실제 이름 없음', !JSON.stringify(T).includes('홍길동') && !JSON.stringify(T).includes('학생일') && !JSON.stringify(T).includes('이솔'));
+ok('texts: 예전 암호문 행은 빠짐', T.rows.every((r) => Array.isArray(r.programs)));
+ok('texts: 열람 암호 비어 있으면 늘 가림', T.full === 0 && post({ op: 'texts', room: '2026-2', code: '', view: '' }).full === 0);
+ctx.VIEW_CODE = 'see1';
+const TF = post({ op: 'texts', room: '2026-2', code: '', view: 'see1' });
+const tf9 = TF.rows.filter((r) => r.who === 9)[0];
+ok('texts: 열람 암호 맞으면 전체', TF.full === 1 && tf9.programs[0].entries[0].name === '홍길동' && tf9.programs[0].entries[0].text === '홍길동 학생은 성실함.');
+ok('texts: 열람 암호 틀리면 가림', post({ op: 'texts', room: '2026-2', code: '', view: 'x' }).full === 0 && !JSON.stringify(post({ op: 'texts', room: '2026-2', code: '', view: 'x' })).includes('홍길동'));
+ctx.VIEW_CODE = '';
+
 ctx.SUBMIT_CODE = 'abc';
 ok('암호 틀림', post({ op: 'list', room: '2026-2', code: 'x', admin: 'adm' }).err === 'code' && post({ op: 'status', room: '2026-2' }).err === 'code' && post({ op: 'put', room: '2026-2', who: 0, at: 't', code: '', blob: 'a' }).err === 'code');
 ok('암호 맞음', post({ op: 'list', room: '2026-2', code: 'abc', admin: 'adm' }).ok === true && post({ op: 'put', room: '2026-2', who: 0, at: 't', code: 'abc', blob: 'c' }).ok === true);

@@ -25,6 +25,16 @@
       history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : ''));
     }
   } catch (e) { /* 주소를 바꿀 수 없는 환경이면 그대로 둔다 */ }
+  // 주소의 #v=<열람 암호>: 제출 문구를 이름까지 전체로 보는 암호. 저장해 두고 주소창에서는 바로 지운다.
+  try {
+    var vHit = /(?:^#|&)v=([^&]+)/.exec(location.hash);
+    if (vHit) {
+      var vv = vHit[1]; try { vv = decodeURIComponent(vv); } catch (e2) { /* 그대로 쓴다 */ }
+      save('viewcode', vv);
+      var rest2 = location.hash.slice(1).split('&').filter(function (x) { return x.indexOf('v=') !== 0; }).join('&');
+      history.replaceState(null, '', location.pathname + location.search + (rest2 ? '#' + rest2 : ''));
+    }
+  } catch (e) { /* 주소를 바꿀 수 없는 환경이면 그대로 둔다 */ }
   function mergeCfg(base, ov) {
     var c = JSON.parse(JSON.stringify(base));
     if (ov && ov._for === base.version) OVERRIDABLE.forEach(function (k) { if (ov[k] != null) c[k] = ov[k]; });
@@ -472,8 +482,9 @@
     var grid = h('div', { class: 'tgrid' });
     TEACHERS.forEach(function (t, i) {
       var c = { av: h('div', { class: 'av c' + (i % 6), text: t.charAt(0) }), badge: h('span', { class: 'sbadge' }), chips: h('div', { class: 'pchips' }), ago: h('span', { class: 'ago' }), chk: h('span', { class: 'chkwrap' }) };
+      c.btn = h('button', { class: 'btn sm tc-txt', type: 'button', text: '제출 문구 보기', onclick: function () { showTexts(i); } }); c.btn.hidden = true;
       c.el = h('div', { class: 'tcard st-none' + (S.teacher === t ? ' me' : ''), 'data-who': String(i) }, [
-        c.av, h('div', { class: 'tc-main' }, [h('div', { class: 'tc-top' }, [h('b', { class: 'tc-name', text: t }), c.badge]), c.chips, h('div', { class: 'tc-foot' }, [c.ago, c.chk])]),
+        c.av, h('div', { class: 'tc-main' }, [h('div', { class: 'tc-top' }, [h('b', { class: 'tc-name', text: t }), c.badge]), c.chips, h('div', { class: 'tc-foot' }, [c.ago, c.chk]), h('div', { class: 'tc-act' }, [c.btn])]),
       ]);
       V.cards[i] = c; grid.appendChild(c.el);
     });
@@ -504,6 +515,7 @@
         if (r && k != null) txt = k < 0 ? '학생 없음' : k + '명';
         cd.chips.appendChild(h('span', { class: 'pchip' + (k != null && k < 0 ? ' zero' : '') }, [p.title, txt ? h('b', { text: txt }) : null]));
       });
+      cd.btn.hidden = !r;
       cd.ago.textContent = r ? agoText(r.at) : (ST.loaded ? '아직 받은 내용이 없습니다' : '');
       cd.chk.innerHTML = '';
       if (r && r.meta.ok) {
@@ -518,6 +530,66 @@
       setTimeout(function () { cd.glow = false; cd.el.classList.remove('glow'); }, 3200);
     });
     ST.changed = [];
+  }
+
+  // ---- 제출 문구 보기: texts 요청(학생 이름은 서버에서 가려져 옴). 창을 열 때마다 새로 받는다.
+  function showTexts(i) {
+    var t = TEACHERS[i], body = h('div', { class: 'txbody' }, [h('p', { class: 'muted', text: '문구를 불러오는 중…' })]), vbox = h('div', { class: 'txview' }), note = h('p', { class: 'muted', text: '학생 이름은 가려서 보여 줍니다. 문구는 참고·점검용이며 복사해 다른 곳에 올리지 마세요.' });
+    var bg = modal(t + ' 선생님이 낸 문구', [note, vbox, body], function (close) { return [h('button', { class: 'btn', text: '닫기', onclick: close })]; });
+    function fail() { body.textContent = ''; body.appendChild(h('p', { class: 'muted', text: '문구를 불러오지 못했습니다. 잠시 뒤 다시 눌러 주세요.' })); }
+    function paintView(full) {
+      vbox.textContent = '';
+      var vc = load('viewcode', '');
+      note.textContent = full ? '문구는 참고·점검용이며 복사해 다른 곳에 올리지 마세요.' : '학생 이름은 가려서 보여 줍니다. 문구는 참고·점검용이며 복사해 다른 곳에 올리지 마세요.';
+      if (full === 1) {
+        vbox.appendChild(h('p', { class: 'muted', text: '열람 암호로 전체를 보고 있습니다' }));
+        vbox.appendChild(h('button', { class: 'btn sm', type: 'button', text: '암호 지우기', onclick: function () { drop('viewcode'); go(); } }));
+        return;
+      }
+      if (full === 0) vbox.appendChild(h('p', { class: 'muted', text: '이름은 가려져 있습니다. 열람 암호를 넣으면 전체가 보입니다' }));
+      var inp = h('input', { type: 'text', class: 'txvin', placeholder: '열람 암호(선생님 안내문에 있음)', 'aria-label': '열람 암호', autocomplete: 'off', value: vc });
+      var ap = function () { var v = inp.value.trim(); if (v) save('viewcode', v); else drop('viewcode'); go(); };
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') ap(); });
+      vbox.appendChild(h('div', { class: 'txvrow' }, [inp, h('button', { class: 'btn sm', type: 'button', text: '적용', onclick: ap })]));
+    }
+    var seq = 0;
+    function go() {
+    var my = ++seq, sc = syncCfg();
+    body.textContent = ''; body.appendChild(h('p', { class: 'muted', text: '문구를 불러오는 중…' }));
+    if (!sc || !CFG0.sync || !CFG0.sync.room) { fail(); return; }
+    var req = { op: 'texts', room: CFG0.sync.room, code: sc.code || '' }, vc0 = load('viewcode', ''); if (vc0) req.view = String(vc0);
+    postJson(sc.url, req).then(function (j) {
+      if (my !== seq) return;
+      if (j && j.ok) paintView(+j.full === 1 ? 1 : 0);
+      if (!bg.parentNode) return;
+      if (!j || !j.ok || !Array.isArray(j.rows)) throw new Error('fail');
+      var row = null;
+      j.rows.forEach(function (r) { if (r && +r.who === i && (!row || String(r.at) > String(row.at))) row = r; });
+      body.textContent = '';
+      if (!row || !Array.isArray(row.programs)) { body.appendChild(h('p', { class: 'muted', text: '아직 받은 문구가 없습니다.' })); return; }
+      var at = new Date(row.at), atTxt = isNaN(at.getTime()) ? '' : (' · 저장 ' + (at.getMonth() + 1) + '월 ' + at.getDate() + '일 ' + hhmm(at));
+      body.appendChild(h('p', { class: 'txstate' }, [h('span', { class: 'sbadge ' + (+row.f === 1 ? 'done' : 'draft'), text: +row.f === 1 ? '제출 완료' : '작성 중' }), atTxt]));
+      row.programs.forEach(function (pg) {
+        var ents = Array.isArray(pg.entries) ? pg.entries : [];
+        var sec = h('section', { class: 'txprog' }, [h('h4', { text: String(pg.title || pg.id || '') })]);
+        if (pg.none) sec.appendChild(h('p', { class: 'muted', text: '학생 없음' }));
+        else if (!ents.length) sec.appendChild(h('p', { class: 'muted', text: '입력한 학생이 없습니다.' }));
+        ents.forEach(function (en) {
+          var text = String(en.text || ''), chk = E.check(text, { cfg: CFG, selfName: String(en.name || ''), otherNames: [], teacherNames: TEACHERS, acks: {} });
+          var chips = h('span', { class: 'chkwrap' });
+          chips.appendChild(h('span', { class: 'kchip ' + (chk.counts.error ? 'bad' : 'ok'), text: chk.counts.error ? '고칠 곳 ' + chk.counts.error : '기준 점검 통과' }));
+          if (chk.counts.warn) chips.appendChild(h('span', { class: 'kchip warn', text: '확인할 곳 ' + chk.counts.warn }));
+          var by = +en.bytes >= 0 && en.bytes != null && en.bytes !== '' ? +en.bytes : chk.bytes;
+          sec.appendChild(h('div', { class: 'txent' }, [
+            h('div', { class: 'txhead' }, [h('b', { text: [en.grade ? en.grade + '학년' : '', en.cls ? en.cls + '반' : '', en.num ? en.num + '번' : '', en.name || ''].filter(Boolean).join(' ') }),
+              h('span', { class: 'cnt', text: chk.chars + '자 · ' + by + ' byte' }), chips]),
+            h('pre', { class: 'msg', text: text })]));
+        });
+        body.appendChild(sec);
+      });
+    }).catch(function () { if (bg.parentNode && my === seq) fail(); });
+    }
+    paintView(null); go();
   }
 
   // ---- 담당자 쪽: 받은 제출본을 취합에 반영

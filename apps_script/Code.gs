@@ -11,6 +11,7 @@
  *   {op:'put', room, who, at, code, sub, meta}   교사 한 명의 제출본 저장(덮어쓰기). meta.f 가 참(제출)이면 history 에도 쌓음
  *   {op:'put', room, who, at, code, blob, meta}  (예전 방식) 암호문 저장
  *   {op:'status', room, code}                    제출 현황(meta 만, 학생 정보 없음) — 선생님 화면의 현황판용
+ *   {op:'texts', room, code}                     교사별 최신 문구(학생 이름은 가려서) — 현황판의 [제출 문구 보기]용
  *   {op:'list', room, code, all, admin}          전체 내용 조회. 관리 암호(ADMIN_CODE)가 맞아야 함
  */
 
@@ -18,6 +19,8 @@
 var SUBMIT_CODE = '';
 // 관리 암호. 전체 내용 조회(list)에 필요합니다. 비워 두면 list 를 막습니다. 저장소에 올리는 사본에는 넣지 마세요.
 var ADMIN_CODE = '';
+// 열람 암호. 맞으면 [제출 문구 보기]에서 학생 이름까지 전체를 보여 줍니다(틀리거나 없으면 이름을 가림). 저장소 사본에는 넣지 마세요.
+var VIEW_CODE = '';
 // 읽기 쉬운 '문구' 표를 만드는 수합 묶음 이름
 var VIEW_ROOM = '2026-2';
 
@@ -122,6 +125,7 @@ function doPost(e) {
   try {
     if (req.op === 'put') return put_(req, room);
     if (req.op === 'status') return status_(room);
+    if (req.op === 'texts') return texts_(room, !!VIEW_CODE && String(req.view || '') === String(VIEW_CODE));
     if (req.op === 'list') {
       if (!ADMIN_CODE || String(req.admin || '') !== String(ADMIN_CODE)) return bad_('admin');
       return list_(room, !!req.all);
@@ -251,6 +255,48 @@ function list_(room, all) {
     for (var i = 0; i < hist.length; i++) { hist[i].h = 1; rows.push(hist[i]); }
   }
   return out_({ ok: true, rows: rows });
+}
+
+// 이름 가리기: 홍길동 → 홍○동, 두 글자 → 홍○
+function mask_(n) {
+  var a = String(n === null || n === undefined ? '' : n).trim().split('');
+  if (a.length < 2) return a.join('');
+  if (a.length === 2) return a[0] + '○';
+  var m = a[0];
+  for (var i = 1; i < a.length - 1; i++) m += '○';
+  return m + a[a.length - 1];
+}
+
+// 제출 현황의 [제출 문구 보기]용: 교사별 최신 제출본을 학생 이름을 가려서 돌려준다(누구나 호출 가능)
+function texts_(room, full) {
+  var rows = rows_(SHEET_NAME, room, true), out = [];
+  var nm_ = function (n) { return full ? String(n === null || n === undefined ? '' : n).trim() : mask_(n); };
+  for (var i = 0; i < rows.length; i++) {
+    var s = null;
+    try { s = JSON.parse(rows[i].blob); } catch (e) { continue; }
+    if (!s || typeof s !== 'object' || !Array.isArray(s.programs)) continue;
+    var progs = s.programs.filter(function (p) { return p && typeof p === 'object'; });
+    var names = [];
+    progs.forEach(function (p) {
+      (p.entries || []).forEach(function (x) { var nm = String((x && x.name) || '').trim(); if (nm.length >= 2) names.push(nm); });
+    });
+    names.sort(function (a, b) { return b.length - a.length; });
+    var hide = function (t) {
+      t = String(t === null || t === undefined ? '' : t);
+      if (full) return t;
+      for (var k = 0; k < names.length; k++) t = t.split(names[k]).join(mask_(names[k]));
+      return t;
+    };
+    var fin = false;
+    try { fin = !!JSON.parse(rows[i].meta || '{}').f; } catch (e2) { fin = false; }
+    out.push({ who: rows[i].who, at: rows[i].at, f: fin ? 1 : 0, programs: progs.map(function (p) {
+      var es = (p.entries || []).filter(function (x) { return x && (String(x.name || '').trim() || String(x.text || '').trim()); });
+      return { id: String(p.id || ''), title: hide(p.title || ''), none: !!p.none, entries: es.map(function (x) {
+        return { grade: num_(x.grade), cls: num_(x.cls), num: num_(x.num), name: nm_(x.name), text: hide(x.text), bytes: bytes_(String(x.text || '')) };
+      }) };
+    }) });
+  }
+  return out_({ ok: true, full: full ? 1 : 0, rows: out });
 }
 
 function status_(room) {

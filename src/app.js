@@ -539,6 +539,7 @@
     function fail() { body.textContent = ''; body.appendChild(h('p', { class: 'muted', text: '문구를 불러오지 못했습니다. 잠시 뒤 다시 눌러 주세요.' })); }
     function paintView(full) {
       vbox.textContent = '';
+      if (CFG0.sync && CFG0.sync.viewCode) { note.textContent = '문구는 참고·점검용이며 복사해 다른 곳에 올리지 마세요.'; return; }   // 설정에 열람 암호가 있으면 누구나 전체 보기(입력칸 없음)
       var vc = load('viewcode', '');
       note.textContent = full ? '문구는 참고·점검용이며 복사해 다른 곳에 올리지 마세요.' : '학생 이름은 가려서 보여 줍니다. 문구는 참고·점검용이며 복사해 다른 곳에 올리지 마세요.';
       if (full === 1) {
@@ -557,7 +558,7 @@
     var my = ++seq, sc = syncCfg();
     body.textContent = ''; body.appendChild(h('p', { class: 'muted', text: '문구를 불러오는 중…' }));
     if (!sc || !CFG0.sync || !CFG0.sync.room) { fail(); return; }
-    var req = { op: 'texts', room: CFG0.sync.room, code: sc.code || '' }, vc0 = load('viewcode', ''); if (vc0) req.view = String(vc0);
+    var req = { op: 'texts', room: CFG0.sync.room, code: sc.code || '' }, vc0 = CFG0.sync.viewCode || load('viewcode', ''); if (vc0) req.view = String(vc0);
     postJson(sc.url, req).then(function (j) {
       if (my !== seq) return;
       if (j && j.ok) paintView(+j.full === 1 ? 1 : 0);

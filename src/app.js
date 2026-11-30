@@ -142,6 +142,8 @@
 
   // ------------------------------------------------------------ 상태
   var S = { tab: load('tab', 'write'), teacher: load('teacher', null), filter: 'all', open: {} };
+  var tabHit = /(?:^#|&)(write|status|guide)(?:&|$)/.exec(location.hash);   // 주소 끝 #status 등으로 바로 그 탭 열기
+  if (tabHit) S.tab = tabHit[1];
   if (['write', 'status', 'guide'].concat(MODE === 'admin' ? ['collect'] : []).indexOf(S.tab) < 0) S.tab = 'write';
   if (TEACHERS.indexOf(S.teacher) < 0) S.teacher = null;
   var W = null;            // 작성 중인 교사의 자료

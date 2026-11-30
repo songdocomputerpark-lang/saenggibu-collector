@@ -187,9 +187,9 @@
   }
 
   // ------------------------------------------------------------ 실시간 연결(암호화 전송 · 제출 현황)
-  // 선생님 쪽: 입력 → 공개 키로 암호화 → 서버(구글 시트)에 저장.  제출 현황은 학생 정보가 없는 요약(meta)만 주고받는다.
-  // 담당자 쪽: 암호문을 받아 개인 키로 풀어 취합에 반영한다.
-  // 네트워크 호출은 sync.url 로의 fetch 뿐이며, 평문 학생 정보와 개인 키는 밖으로 나가지 않는다.
+  // 선생님 쪽: 입력 → 서버(구글 시트)에 평문으로 저장(설정 sync.plain 이 꺼져 있으면 예전처럼 공개 키로 암호화).  제출 현황은 학생 정보가 없는 요약(meta)만 주고받는다.
+  // 담당자 쪽: 관리 암호로 전체 조회(list)해 취합에 반영한다. 예전 암호문 행은 개인 키가 있을 때만 푼다.
+  // 네트워크 호출은 sync.url 로의 fetch 뿐이며, 개인 키는 밖으로 나가지 않는다.
   var SY = { sendTimer: null, sending: false, again: false, teacher: null, msg: '', msgCls: '', el: null, busy: false, goBtn: null,
     pollTimer: null, polling: false, lastPoll: 0, got: 0, cerr: '', cEl: null };
   var ST = { timer: null, busy: false, loaded: false, rows: {}, state: {}, prevAt: {}, changed: [], err: '', at: 0, view: null };
@@ -199,9 +199,11 @@
     var s = CFG0.sync;
     return (s && typeof s.url === 'string' && /^https:\/\//.test(s.url)) ? { url: s.url, code: s.code || '' } : null;
   }
-  function syncReady() { return !!(CFG0.sync && CFG0.sync.pub && window.Sync && syncCfg()); }
+  function plainMode() { return !!(CFG0.sync && CFG0.sync.plain); }
+  function syncReady() { return !!(CFG0.sync && (plainMode() || (CFG0.sync.pub && window.Sync)) && syncCfg()); }
   function statusReady() { return !!(CFG0.sync && CFG0.sync.room && syncCfg()); }
-  function pollable() { return !!(CFG0.sync && CFG0.sync.room && window.Sync && syncCfg() && load('priv', null)); }
+  function adminCode() { return CFG0.adminCode || load('admincode', ''); }
+  function pollable() { return !!(CFG0.sync && CFG0.sync.room && syncCfg() && (adminCode() || load('priv', null))); }
   function pollMs() { return (CFG0.sync && CFG0.sync.pollMs) || 10000; }
   function sendMs() { return (CFG0.sync && CFG0.sync.sendMs) || 5000; }
   function retryMs() { return (CFG0.sync && CFG0.sync.retryMs) || 15000; }
@@ -214,9 +216,9 @@
       .then(function (r) { return r.json(); })
       .then(function (j) { if (tm) clearTimeout(tm); return j; }, function (e) { if (tm) clearTimeout(tm); throw e; });
   }
-  function syncErr(e) { var m = String((e && e.message) || e); return m === 'code' ? '제출 암호가 맞지 않습니다' : (m === 'bad' ? '서버가 요청을 받지 않았습니다' : (m === 'server' ? '서버에 문제가 생겼습니다' : '')); }
+  function syncErr(e) { var m = String((e && e.message) || e); return m === 'code' ? '제출 암호가 맞지 않습니다' : (m === 'admin' ? '관리 암호가 맞지 않습니다' : (m === 'bad' ? '서버가 요청을 받지 않았습니다' : (m === 'server' ? '서버에 문제가 생겼습니다' : ''))); }
   function privacyLine() {
-    if (syncReady()) return '입력한 내용은 암호화되어 담당자에게만 전달됩니다';
+    if (syncReady()) return '입력한 내용은 담당자의 구글 시트로 전송됩니다(사이트에는 공개되지 않음)';
     return location.protocol === 'file:' ? '인터넷 연결 없이 이 파일만으로 동작합니다' : '입력한 내용은 이 컴퓨터에만 저장됩니다';
   }
 
@@ -259,8 +261,9 @@
     var sub = subFor(t); if (!sub) throw new Error('empty');
     if (final != null) sub.final = !!final;
     var sc = syncCfg();
-    var blob = await window.Sync.seal(sub, CFG0.sync.pub);
-    var j = await postJson(sc.url, { op: 'put', room: CFG0.sync.room, who: TEACHERS.indexOf(t), at: sub.savedAt, code: sc.code || '', blob: blob, meta: metaOf(sub) });
+    var req = { op: 'put', room: CFG0.sync.room, who: TEACHERS.indexOf(t), at: sub.savedAt, code: sc.code || '', meta: metaOf(sub) };
+    if (plainMode()) req.sub = sub; else req.blob = await window.Sync.seal(sub, CFG0.sync.pub);
+    var j = await postJson(sc.url, req);
     if (!j || !j.ok) throw new Error((j && j.err) || 'fail');
     return sub;
   }
@@ -515,13 +518,13 @@
     ST.changed = [];
   }
 
-  // ---- 담당자 쪽: 암호문을 받아 취합에 반영
+  // ---- 담당자 쪽: 받은 제출본을 취합에 반영
   function stopPoll() { clearTimeout(SY.pollTimer); SY.pollTimer = null; }
   function schedulePoll(ms) { stopPoll(); SY.pollTimer = setTimeout(function () { SY.pollTimer = null; pollOnce(false); }, ms); }
   function cStatText() {
     if (!CFG0.sync) return '이 도구에는 실시간 수합 설정이 들어 있지 않습니다.';
     if (!syncCfg()) return '웹 앱 주소를 넣으면 시작됩니다.';
-    if (!load('priv', null)) return '개인 키 파일을 불러오면 시작됩니다.';
+    if (!adminCode() && !load('priv', null)) return '관리 암호를 넣으면 시작됩니다.';
     if (SY.cerr) return SY.cerr;
     if (!SY.lastPoll) return '확인하는 중…';
     return '마지막 확인 ' + hhmmss(new Date(SY.lastPoll)) + ' · 받은 제출 ' + SY.got + '건';
@@ -532,7 +535,7 @@
     SY.polling = true;
     try {
       var sc = syncCfg(), priv = load('priv', null);
-      var j = await postJson(sc.url, { op: 'list', room: CFG0.sync.room, code: sc.code || '', all: true });
+      var j = await postJson(sc.url, { op: 'list', room: CFG0.sync.room, code: sc.code || '', all: true, admin: adminCode() });
       if (!j || !j.ok || !Array.isArray(j.rows)) throw new Error((j && j.err) || 'fail');
       var best = {}, who = {}, i, rw, t;
       for (i = 0; i < j.rows.length; i++) {
@@ -541,7 +544,9 @@
         // 이미 받은 것과 같거나 더 오래된 기록은 풀어 볼 필요가 없다
         if (C.subs[t] && String(C.subs[t].savedAt) >= String(rw.at)) continue;
         try {
-          var s = await window.Sync.open(rw.blob, priv);
+          var s = null;
+          try { s = JSON.parse(rw.blob); } catch (e0) { s = null; }
+          if (!s || s.app !== 'ips-record') s = (priv && window.Sync) ? await window.Sync.open(rw.blob, priv) : null;
           if (s && s.app === 'ips-record' && s.teacher === t && (!best[t] || String(s.savedAt) > String(best[t].savedAt))) best[t] = s;
         } catch (e) { /* 풀리지 않는 행(다른 키로 만든 것 등)은 건너뛴다 */ }
       }
@@ -568,6 +573,7 @@
     var sc = syncCfg() || {};
     var fUrl = h('input', { value: sc.url || '', placeholder: 'https://script.google.com/macros/s/…/exec', 'aria-label': '웹 앱 주소' });
     var fCode = h('input', { value: sc.code || '', placeholder: '제출 암호(없으면 비워 둠)', 'aria-label': '제출 암호' });
+    var fAdm = h('input', { type: 'password', value: load('admincode', ''), placeholder: '관리 암호', 'aria-label': '관리 암호' });
     var keyIn = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
     var hasKey = !!load('priv', null);
     function saveCfg() {
@@ -578,6 +584,7 @@
     }
     function changed() { if (saveCfg()) { SY.cerr = ''; setCStat(); if (pollable()) schedulePoll(300); } }
     fUrl.addEventListener('change', changed); fCode.addEventListener('change', changed);
+    fAdm.addEventListener('change', function () { var v = fAdm.value.trim(); if (v) save('admincode', v); else drop('admincode'); SY.cerr = ''; SY.lastPoll = 0; setCStat(); if (pollable()) schedulePoll(300); else render(); });
     keyIn.addEventListener('change', function () {
       var f = keyIn.files[0]; keyIn.value = ''; if (!f) return;
       var rd = new FileReader();
@@ -596,11 +603,12 @@
       rd.readAsText(f, 'utf-8');
     });
     SY.cEl = h('span', { class: 'syncst', text: cStatText() });
-    card.appendChild(h('p', { class: 'muted', text: '선생님이 쓰는 문구가 암호화되어 서버에 모입니다. 이 창이 열려 있는 동안 주기적으로 받아 아래 취합에 반영합니다. 암호는 이 컴퓨터에 있는 개인 키 파일로만 풀립니다. 웹 앱 주소는 보통 설정 파일에 들어 있으니 비워 둬도 됩니다.' }));
+    card.appendChild(h('p', { class: 'muted', text: '제출 내용은 담당자 구글 시트의 \'문구\' 탭에서 바로 볼 수 있고, 이 파일은 점검·엑셀 내보내기에 씁니다. 이 창이 열려 있는 동안 주기적으로 받아 아래 취합에 반영합니다. 웹 앱 주소는 보통 설정 파일에 들어 있으니 비워 둬도 됩니다.' }));
     card.appendChild(h('div', { class: 'form' }, [
       h('label', { text: '웹 앱 주소' }), fUrl,
       h('label', { text: '제출 암호(선택)' }), fCode,
-      h('label', { text: '개인 키' }), h('span', { text: hasKey ? '이 컴퓨터에 불러와 있음' : '아직 불러오지 않음' }),
+      h('label', { text: '관리 암호' }), CFG0.adminCode ? h('span', { text: '이 파일에 들어 있음' }) : fAdm,
+      h('label', { text: '개인 키(예전 암호문용)' }), h('span', { text: hasKey ? '이 컴퓨터에 불러와 있음' : '예전 암호문 제출본이 있을 때만 필요' }),
     ]));
     card.appendChild(h('div', { class: 'tools' }, [
       h('button', { class: 'btn', text: '개인 키 파일 불러오기', onclick: function () { keyIn.click(); } }),
@@ -755,7 +763,7 @@
     var root = h('div');
     root.appendChild(h('section', { class: 'card' }, [
       h('h2', { text: '1. 선생님 성함을 눌러 주세요' }),
-      h('p', { class: 'muted', text: '성함을 누르면 운영계획서에 적힌 담당 프로그램이 나타납니다. 입력하는 내용은 이 컴퓨터에 임시 저장되고' + (syncReady() ? ', 암호화되어 담당자에게 자동으로 전달됩니다(아래 표시줄 참고).' : '. 다 쓰면 아래 제출하기를 눌러 주세요.') }),
+      h('p', { class: 'muted', text: '성함을 누르면 운영계획서에 적힌 담당 프로그램이 나타납니다. 입력하는 내용은 이 컴퓨터에 임시 저장되고' + (syncReady() ? ', 담당자의 구글 시트로 자동 전송됩니다(사이트에는 공개되지 않음, 아래 표시줄 참고).' : '. 다 쓰면 아래 제출하기를 눌러 주세요.') }),
       h('div', { class: 'chips' }, TEACHERS.map(function (t) {
         return h('button', { class: 'chip' + (S.teacher === t ? ' on' : ''), onclick: function () { S.teacher = t; save('teacher', t); render(); } },
           [t, h('small', { text: progsOf(t).map(function (p) { return p.title; }).join(' · ') })]);
@@ -1551,7 +1559,7 @@
     var faq = [
       ['쓰던 내용을 이어서 쓸 수 있나요?', '입력한 내용은 이 컴퓨터의 브라우저에 자동으로 임시 저장됩니다. 같은 컴퓨터, 같은 브라우저(크롬·엣지·웨일)에서 이 주소를 다시 열면 이어서 쓸 수 있습니다. 다른 컴퓨터나 다른 브라우저에서는 이어지지 않습니다.'],
       ['제출한 뒤에 고치면 어떻게 되나요?', '내용을 고치면 상태가 작성 중으로 돌아가고 "제출 후 고친 내용이 있습니다" 표시가 나옵니다. 고친 뒤 제출하기를 한 번 더 눌러 주세요. 담당자는 가장 최근 제출본을 씁니다.'],
-      ['학생 정보는 안전한가요?', '학생 이름과 문구는 선생님 브라우저에서 암호화된 뒤 전송되며, 담당자의 개인 키로만 열 수 있습니다. 제출 현황 탭에는 학생 수와 점검 건수만 나타나고 이름과 문구는 나타나지 않습니다.'],
+      ['학생 정보는 안전한가요?', '학생 이름과 문구는 담당자의 구글 시트로 전송되며(사이트에는 공개되지 않음), 담당자 외에는 볼 수 없습니다. 제출 현황 탭에는 학생 수와 점검 건수만 나타나고 이름과 문구는 나타나지 않습니다.'],
       ['엑셀로 받기는 무엇인가요?', '선생님이 보관하시도록 입력한 내용을 엑셀 파일로 내려받는 기능입니다. 제출은 제출하기 버튼으로 하며, 엑셀 파일을 따로 보내실 필요는 없습니다.'],
       ['제출하기가 안 될 때는요?', '인터넷 연결을 확인하고 다시 눌러 주세요. 계속 안 되면 오류 창의 제출 파일 저장으로 파일을 저장해 ' + CFG.owner + ' 선생님께 메신저로 보내 주세요.'],
     ];

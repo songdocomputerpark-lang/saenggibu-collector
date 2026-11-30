@@ -31,13 +31,15 @@ function makeSheet() {
         return this;
       },
       setNumberFormat() { return this; },
+      clearContent() { for (let i = 0; i < nr; i++) { if (!rows[r - 1 + i]) continue; for (let j = 0; j < nc; j++) rows[r - 1 + i][c - 1 + j] = ''; } return this; },
     };
   }
   return {
     rows,
-    getRange(a, b, c, d) { return typeof a === 'string' ? { setNumberFormat() { return this; } } : range(a, b, c || 1, d || 1); },
+    getRange(a, b, c, d) { return typeof a === 'string' ? { setNumberFormat() { return this; }, setWrap() { return this; } } : range(a, b, c || 1, d || 1); },
     getLastRow() { let n = 0; rows.forEach((r, i) => { if (r && r.some((x) => x !== '' && x !== undefined)) n = i + 1; }); return n; },
     setFrozenRows() {},
+    setColumnWidth() {},
   };
 }
 const sheets = {};
@@ -49,7 +51,8 @@ const ctx = {
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[2] || path.join(__dirname, 'apps_script', 'Code.gs'), 'utf8'), ctx);
 function post(o) { return JSON.parse(ctx.doPost({ postData: { contents: typeof o === 'string' ? o : JSON.stringify(o) } }).text); }
-function list(room, all) { return post({ op: 'list', room: room || '2026-2', code: '', all: !!all }); }
+ctx.ADMIN_CODE = 'adm';
+function list(room, all) { return post({ op: 'list', room: room || '2026-2', code: '', all: !!all, admin: 'adm' }); }
 function status(room) { return post({ op: 'status', room: room || '2026-2', code: '' }); }
 function rowOf(L, who) { return L.rows.filter((r) => r.who === who && !r.h)[0]; }
 
@@ -103,9 +106,39 @@ ok('최대 길이', post({ op: 'put', room: '2026-2', who: 1, at: 't', blob: 'a'
 ok('깨진 요청', post('not json').err === 'bad' && post({ op: 'zzz', room: 'r' }).err === 'bad' && post({ op: 'list' }).err === 'bad');
 ok('시트 칸 5만 자 이하', Object.keys(sheets).every((n) => sheets[n].rows.every((r) => !r || r.every((x) => typeof x !== 'string' || x.length <= 50000))));
 
+// 평문 제출본(sub) → '문구' 탭의 읽기 쉬운 표
+const V = () => sheets['문구'].rows.slice(1).filter((r) => r && r.some((x) => x !== '' && x !== undefined));
+const subA = { app: 'ips-record', teacher: '교사가', programs: [
+  { id: 'p01', title: 'JROTC', none: false, entries: [{ grade: 2, cls: 3, num: 5, name: '학생일', text: '가나다 abc' }, { grade: 1, cls: 2, num: 1, name: '=HYPERLINK(1)', text: '+위험' }] },
+  { id: 'p12', title: '인공지능', none: true, entries: [] }] };
+ok('평문 put', post({ op: 'put', room: '2026-2', who: 5, at: '2026-11-30T00:00:00.000Z', code: '', sub: subA, meta: { f: 0, n: 2 } }).ok === true);
+ok('문구 탭 생성·머리글', sheets['문구'] && sheets['문구'].rows[0][0] === '지도교사' && sheets['문구'].rows[0][6] === '나이스 입력내용');
+let v = V();
+ok('학생 2줄 + 학생 없음 1줄', v.length === 3);
+ok('학년·반·번호 순, 학생 없음은 끝', v[0][5] === "'=HYPERLINK(1)" && v[1][5] === '학생일' && v[2][6] === '(기재할 학생 없음)');
+ok('수식 막기', v[0][6] === "'+위험");
+ok('글자수(byte)', v[1][7] === 13 && v[1][2] === 2 && v[1][4] === 5);
+ok('상태·시각', v[1][8] === '작성 중' && Object.prototype.toString.call(v[1][9]) === '[object Date]' && v[1][9].toISOString() === '2026-11-30T00:00:00.000Z');
+post({ op: 'put', room: '2026-2', who: 5, at: '2026-11-30T01:00:00.000Z', code: '', sub: { teacher: '교사가', programs: [{ id: 'p01', title: 'JROTC', entries: [{ grade: 2, cls: 3, num: 5, name: '학생일', text: '고침' }] }] }, meta: { f: 1 } });
+v = V();
+ok('같은 교사는 줄 교체·제출 완료', v.length === 1 && v[0][6] === '고침' && v[0][8] === '제출 완료');
+post({ op: 'put', room: '2026-2', who: 6, at: 't', code: '', sub: { teacher: '교사나', programs: [{ id: 'p02', title: '화학', entries: [{ grade: 1, cls: 1, num: 1, name: '학생이', text: '문구' }] }] }, meta: { f: 1 } });
+v = V();
+ok('다른 교사 줄 유지·정렬', v.length === 2 && v[0][0] === '교사나' && v[1][0] === '교사가');
+post({ op: 'put', room: 'selftest', who: 7, at: 't', code: '', sub: { teacher: '교사다', programs: [{ id: 'p03', title: 'x', entries: [{ grade: 1, cls: 1, num: 2, name: '학생삼', text: 't' }] }] }, meta: { f: 1 } });
+ok('다른 room 은 문구 탭에 안 씀', V().length === 2);
+const r6 = list().rows.filter((r) => r.who === 6)[0];
+ok('data 에 평문 JSON', r6 && JSON.parse(r6.blob).teacher === '교사나');
+ok('잘못된 sub 거부', post({ op: 'put', room: '2026-2', who: 8, at: 't', sub: { teacher: 'x' } }).err === 'bad' && post({ op: 'put', room: '2026-2', who: 8, at: 't', sub: '문자열' }).err === 'bad');
+ok('list 는 관리 암호 필요', post({ op: 'list', room: '2026-2', code: '' }).err === 'admin' && post({ op: 'list', room: '2026-2', code: '', admin: 'x' }).err === 'admin');
+ctx.ADMIN_CODE = '';
+ok('관리 암호를 비우면 list 막힘', post({ op: 'list', room: '2026-2', code: '', admin: '' }).err === 'admin');
+ctx.ADMIN_CODE = 'adm';
+ok('status 는 관리 암호 없이', status().ok === true);
+
 ctx.SUBMIT_CODE = 'abc';
-ok('암호 틀림', post({ op: 'list', room: '2026-2', code: 'x' }).err === 'code' && post({ op: 'status', room: '2026-2' }).err === 'code' && post({ op: 'put', room: '2026-2', who: 0, at: 't', code: '', blob: 'a' }).err === 'code');
-ok('암호 맞음', post({ op: 'list', room: '2026-2', code: 'abc' }).ok === true && post({ op: 'put', room: '2026-2', who: 0, at: 't', code: 'abc', blob: 'c' }).ok === true);
+ok('암호 틀림', post({ op: 'list', room: '2026-2', code: 'x', admin: 'adm' }).err === 'code' && post({ op: 'status', room: '2026-2' }).err === 'code' && post({ op: 'put', room: '2026-2', who: 0, at: 't', code: '', blob: 'a' }).err === 'code');
+ok('암호 맞음', post({ op: 'list', room: '2026-2', code: 'abc', admin: 'adm' }).ok === true && post({ op: 'put', room: '2026-2', who: 0, at: 't', code: 'abc', blob: 'c' }).ok === true);
 
 console.log('Code.gs 시험: 통과 ' + pass + ' / 실패 ' + fail);
 process.exit(fail ? 1 : 0);

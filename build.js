@@ -17,6 +17,8 @@ for (const [k, v] of Object.entries(parts)) {
 }
 const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
 cfg.mode = mode;
+// 관리 암호는 담당자용 로컬 파일에만 넣는다(공개 사이트용에는 절대 넣지 않음)
+if (mode === 'admin' && process.env.ADMIN_CODE) cfg.adminCode = process.env.ADMIN_CODE;
 const tpl = JSON.parse(fs.readFileSync(tplPath, 'utf8'));
 // 학생별 참고 예시(암호문): build.js 옆의 examples.enc.json (환경변수 EX_ENC 로 다른 파일을 가리킬 수 있다). 없으면 심지 않는다.
 const exPath = process.env.EX_ENC || path.join(__dirname, 'examples.enc.json');
